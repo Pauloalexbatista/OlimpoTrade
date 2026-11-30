@@ -562,12 +562,19 @@ def _render_historical_study_and_strategy_builder():
             else:
                 df_hist = df_hist.copy()
                 df_hist["timestamp"] = df_hist.index.astype(str)
+                p2_u = int(st.session_state.get("lab_cfg_p2", 5))
+                p3_u = int(st.session_state.get("lab_cfg_p3", 13))
+                p4_u = int(st.session_state.get("lab_cfg_p4", 21))
+                p5_u = int(st.session_state.get("lab_cfg_p5", 55))
+                p6_u = int(st.session_state.get("lab_cfg_p6", 144))
+                min_g = float(st.session_state.get("math_min_gain_pct", 1.0))
+
                 st.session_state["symbol_val"] = study_symbol
-                st.session_state["tg_p2"] = int(st.session_state.get("lab_cfg_p2", 5))
-                st.session_state["tg_p3"] = int(st.session_state.get("lab_cfg_p3", 13))
-                st.session_state["tg_p4"] = int(st.session_state.get("lab_cfg_p4", 21))
-                st.session_state["tg_p5"] = int(st.session_state.get("lab_cfg_p5", 55))
-                st.session_state["tg_p6"] = int(st.session_state.get("lab_cfg_p6", 144))
+                st.session_state["tg_p2"] = p2_u
+                st.session_state["tg_p3"] = p3_u
+                st.session_state["tg_p4"] = p4_u
+                st.session_state["tg_p5"] = p5_u
+                st.session_state["tg_p6"] = p6_u
                 st.session_state["math_df_real"] = df_hist
                 st.session_state["math_last_study_meta"] = {
                     "symbol": study_symbol,
@@ -575,8 +582,20 @@ def _render_historical_study_and_strategy_builder():
                     "period_label": period_label,
                     "candles": len(df_hist),
                 }
-                recalculate_math_df()
-                st.session_state["math_step"] = len(st.session_state.math_df)
+                df_long_cyc, df_short_cyc = detect_profitable_cycles(df_hist, min_profit_pct=min_g)
+                df_vars = compute_all_variables(df_hist, p2=p2_u, p3=p3_u, p4=p4_u, p5=p5_u, p6=p6_u)
+                xray_long_rules = analyze_xray_rules(df_vars, df_long_cyc)
+                xray_short_rules = analyze_xray_rules(df_vars, df_short_cyc)
+                st.session_state["math_xray_cache"] = {
+                    "key": (study_symbol, study_tf, period_label, min_g, p2_u, p3_u, p4_u, p5_u, p6_u),
+                    "df_long_cyc": df_long_cyc,
+                    "df_short_cyc": df_short_cyc,
+                    "xray_long_rules": xray_long_rules,
+                    "xray_short_rules": xray_short_rules,
+                }
+                if st.session_state.get("lab_show_legacy", False):
+                    recalculate_math_df()
+                    st.session_state["math_step"] = len(st.session_state.math_df)
                 st.rerun()
         except Exception as exc:
             st.error(f"Erro ao analisar histórico: {exc}")
@@ -591,8 +610,26 @@ def _render_historical_study_and_strategy_builder():
         p5_u = int(st.session_state.get("tg_p5", 55))
         p6_u = int(st.session_state.get("tg_p6", 144))
 
-        df_long_cyc, df_short_cyc = detect_profitable_cycles(df_raw_real, min_profit_pct=min_g)
-        df_vars = compute_all_variables(df_raw_real, p2=p2_u, p3=p3_u, p4=p4_u, p5=p5_u, p6=p6_u)
+        cache_key = (meta["symbol"], meta["timeframe"], meta["period_label"], min_g, p2_u, p3_u, p4_u, p5_u, p6_u)
+        cache = st.session_state.get("math_xray_cache")
+        if not cache or cache.get("key") != cache_key:
+            df_long_cyc, df_short_cyc = detect_profitable_cycles(df_raw_real, min_profit_pct=min_g)
+            df_vars = compute_all_variables(df_raw_real, p2=p2_u, p3=p3_u, p4=p4_u, p5=p5_u, p6=p6_u)
+            xray_long_rules = analyze_xray_rules(df_vars, df_long_cyc)
+            xray_short_rules = analyze_xray_rules(df_vars, df_short_cyc)
+            cache = {
+                "key": cache_key,
+                "df_long_cyc": df_long_cyc,
+                "df_short_cyc": df_short_cyc,
+                "xray_long_rules": xray_long_rules,
+                "xray_short_rules": xray_short_rules,
+            }
+            st.session_state["math_xray_cache"] = cache
+
+        df_long_cyc = cache["df_long_cyc"]
+        df_short_cyc = cache["df_short_cyc"]
+        xray_long_rules = cache["xray_long_rules"]
+        xray_short_rules = cache["xray_short_rules"]
 
         st.success(
             f"✅ **{meta['symbol']} ({meta['timeframe']})** · Período: **{meta['period_label']}** · "
@@ -678,30 +715,62 @@ def _render_historical_study_and_strategy_builder():
 
         # Guardar Estratégia Base com os valores descobertos pela Radiografia
         if not df_long_cyc.empty:
-            def _med(df_r, var_name, default):
+            def _stat(df_r, var_name, col_name, default):
                 if df_r is None or df_r.empty:
                     return default
                 hit = df_r[df_r["Variável"] == var_name]
-                return float(hit["Mediana Lucro"].iloc[0]) if not hit.empty else default
+                return float(hit[col_name].iloc[0]) if not hit.empty else default
 
-            adx_disc = _med(xray_long_rules, "ADX (14)", 27.0)
-            sep_disc = _med(xray_long_rules, "Sep P2-P3 (%)", 0.15)
-            strt_disc = _med(xray_long_rules, "Stretching (%)", 1.0)
-            vol_disc = _med(xray_long_rules, "Vol Ratio (x)", 1.0)
-            macd_disc = _med(xray_long_rules, "MACD Hist (%)", 0.0)
+            adx_disc = _stat(xray_long_rules, "ADX (14)", "Mediana Lucro", 27.0)
+            adx_lift = _stat(xray_long_rules, "ADX (14)", "Separação (Lift)", 0.0)
+            bb_lift = _stat(xray_long_rules, "BB Pos (%)", "Separação (Lift)", 0.0)
+            rsi_lift = _stat(xray_long_rules, "RSI (14)", "Separação (Lift)", 0.0)
+            vel_lift = _stat(xray_long_rules, "Velocidade (%)", "Separação (Lift)", 0.0)
+            sep_disc = _stat(xray_long_rules, "Sep P2-P3 (%)", "Mediana Lucro", 0.15)
+            sep_lift = _stat(xray_long_rules, "Sep P2-P3 (%)", "Separação (Lift)", 0.0)
+            strt_disc = _stat(xray_long_rules, "Stretching (%)", "Mediana Lucro", 1.0)
+            strt_lift = _stat(xray_long_rules, "Stretching (%)", "Separação (Lift)", 0.0)
+            mola_lift = _stat(xray_long_rules, "Compressão Mola (%)", "Separação (Lift)", 0.0)
+            vol_disc = _stat(xray_long_rules, "Vol Ratio (x)", "Mediana Lucro", 1.0)
+            vol_lift = _stat(xray_long_rules, "Vol Ratio (x)", "Separação (Lift)", 0.0)
+            macd_lift = _stat(xray_long_rules, "MACD Hist (%)", "Separação (Lift)", 0.0)
             tp_disc = round(float(df_long_cyc["profit_pct"].median()), 2)
 
+            # Sugerir automaticamente o motor e ativar apenas filtros que NÃO são ruído (Lift >= 10)
+            engine_opts = [
+                "🦎 Camaleão ADX (3 Mercados — Lateral + Tendência)",
+                "🔄 Reversão à Média (Bollinger + RSI)",
+                "🐛 Lagarta (5 Linhas P2..P6)",
+                "🧠 Cérebro IA (Quantum Consensus)",
+            ]
+            if (bb_lift >= 15.0 or rsi_lift >= 15.0) and adx_lift < 10.0 and sep_lift < 15.0:
+                rec_idx = 1
+                rec_reason = "BB Pos / RSI foram fortes e ADX deu ruído → recomendado Reversão à Média (Bollinger + RSI)."
+            elif adx_lift >= 10.0 and bb_lift >= 15.0:
+                rec_idx = 0
+                rec_reason = "Tendência (ADX) e Reversão (BB) ambas relevantes → recomendado Camaleão ADX."
+            elif sep_lift >= 15.0 and bb_lift < 15.0:
+                rec_idx = 2
+                rec_reason = "Separação das médias P2-P3 dominante → recomendado Lagarta (5 Linhas)."
+            else:
+                rec_idx = 0
+                rec_reason = "Comportamento misto → recomendado Camaleão ADX."
+
+            auto_sqz = (strt_lift >= 10.0 or mola_lift >= 10.0)
+            auto_mom = (rec_idx == 2 and vel_lift >= 10.0)
+            auto_macd = (macd_lift >= 10.0)
+            auto_vol = (vol_lift >= 10.0 and vol_disc > 1.0)
+            auto_p2p3 = round(sep_disc, 2) if sep_lift >= 10.0 else 0.0
+            auto_vol_pct = round(max(0.0, (vol_disc - 1.0) * 100.0), 1) if auto_vol else 0.0
+
             with st.expander("💾 Guardar Estratégia Base a partir desta Radiografia", expanded=False):
+                st.caption(f"🤖 **Sugestão automática da Radiografia:** {rec_reason} Filtros com Lift < 10 (Ruído) foram desligados automaticamente.")
                 default_name = f"{meta['symbol'].replace('/', '')}_{meta['timeframe']}_{min_g:.1f}pct"
                 s_name = st.text_input("Nome da Estratégia:", value=default_name, key="lab_save_strat_name")
                 s_type = st.selectbox(
-                    "Motor de Estratégia Associado:",
-                    [
-                        "🦎 Camaleão ADX (3 Mercados — Lateral + Tendência)",
-                        "🔄 Reversão à Média (Bollinger + RSI)",
-                        "🐛 Lagarta (5 Linhas P2..P6)",
-                        "🧠 Cérebro IA (Quantum Consensus)",
-                    ],
+                    "Motor de Estratégia Sugerido:",
+                    engine_opts,
+                    index=rec_idx,
                     key="lab_save_strat_type",
                 )
                 c_s1, c_s2, c_s3, c_s4 = st.columns(4)
@@ -711,18 +780,18 @@ def _render_historical_study_and_strategy_builder():
                 conf_save = c_s4.number_input("Confiança (%):", min_value=10.0, max_value=100.0, value=100.0, step=5.0, key="lab_save_conf")
 
                 c_p1, c_p2, c_p3, c_p4, c_p5 = st.columns(5)
-                disp_save = c_p1.number_input("Disp. SMAs (%):", min_value=0.0, max_value=20.0, value=0.0, step=0.1, key="lab_save_disp")
-                p2p3_save = c_p2.number_input("P2-P3 (%):", min_value=0.0, max_value=10.0, value=round(sep_disc, 2), step=0.05, key="lab_save_p2p3")
+                disp_save = c_p1.number_input("Disp. SMAs (%):", min_value=0.0, max_value=20.0, value=(round(strt_disc, 2) if auto_sqz else 0.0), step=0.1, key="lab_save_disp")
+                p2p3_save = c_p2.number_input("P2-P3 (%):", min_value=0.0, max_value=10.0, value=auto_p2p3, step=0.05, key="lab_save_p2p3")
                 pausa_save = c_p3.number_input("Pausa SL (velas):", min_value=0, max_value=50, value=0, step=1, key="lab_save_pausa")
                 adx_save = c_p4.number_input("ADX Limiar:", min_value=5.0, max_value=60.0, value=round(adx_disc, 1), step=1.0, key="lab_save_adx")
-                vol_pct_save = c_p5.number_input("Volume Min (%):", min_value=0.0, max_value=500.0, value=round(max(0.0, (vol_disc - 1.0) * 100.0), 1), step=10.0, key="lab_save_vol_pct")
+                vol_pct_save = c_p5.number_input("Volume Min (%):", min_value=0.0, max_value=500.0, value=auto_vol_pct, step=10.0, key="lab_save_vol_pct")
 
                 c_f1, c_f2, c_f3, c_f4, c_f5 = st.columns(5)
                 f_1mov = c_f1.checkbox("1 Mov/Vela", value=True, key="lab_save_1mov")
-                f_sqz = c_f2.checkbox("Filtro Squeeze", value=(strt_disc < 1.2), key="lab_save_sqz")
-                f_mom = c_f3.checkbox("Filtro Momentum", value=True, key="lab_save_mom")
-                f_macd = c_f4.checkbox("Filtro MACD", value=(macd_disc > 0), key="lab_save_macd")
-                f_vol = c_f5.checkbox("Filtro Volume", value=(vol_disc >= 1.2), key="lab_save_vol")
+                f_sqz = c_f2.checkbox("Filtro Squeeze", value=auto_sqz, key="lab_save_sqz")
+                f_mom = c_f3.checkbox("Filtro Momentum", value=auto_mom, key="lab_save_mom")
+                f_macd = c_f4.checkbox("Filtro MACD", value=auto_macd, key="lab_save_macd")
+                f_vol = c_f5.checkbox("Filtro Volume", value=auto_vol, key="lab_save_vol")
 
                 if st.button("💾 Guardar Estratégia Base (Valores Imutáveis)", type="primary", key="lab_btn_save_strat"):
                     entry = {
