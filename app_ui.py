@@ -775,6 +775,23 @@ with stage_lab:
     from lab_strategies_store import load_lab_strategies as _load_lab_strats_ui
     _lab_strats = _load_lab_strats_ui()
     if _lab_strats:
+        def _apply_lab_strategy_cb():
+            _sel = st.session_state.get("ui_selected_lab_strategy")
+            _strats = _load_lab_strats_ui()
+            _chosen_obj = next((s for s in _strats if s["name"] == _sel), None)
+            if _chosen_obj:
+                _p = _chosen_obj.get("params", {})
+                if _chosen_obj.get("symbol"):
+                    st.session_state["symbol_val"] = _chosen_obj["symbol"]
+                if _chosen_obj.get("strategy_type"):
+                    st.session_state["tg_strategy_type"] = _chosen_obj["strategy_type"]
+                st.session_state["tg_xray_rules"] = _chosen_obj.get("xray_rules", {})
+                for _k, _v in _p.items():
+                    if _k.startswith("tg_"):
+                        st.session_state[_k] = _v
+                st.session_state["ui_active_lab_strategy_name"] = _sel
+                st.session_state["ui_lab_applied_toast"] = _sel
+
         _c_sel, _c_btn = st.columns([3, 1.3])
         with _c_sel:
             _strat_names = [s["name"] for s in _lab_strats]
@@ -785,21 +802,15 @@ with stage_lab:
             )
         with _c_btn:
             st.markdown("<div style='height:26px'></div>", unsafe_allow_html=True)
-            if st.button("⚡ Aplicar nos Filtros de Teste", type="primary", use_container_width=True, key="ui_apply_lab_strategy_btn"):
-                _chosen_obj = next((s for s in _lab_strats if s["name"] == _chosen_lab_name), None)
-                if _chosen_obj:
-                    _p = _chosen_obj.get("params", {})
-                    if _chosen_obj.get("symbol"):
-                        st.session_state["symbol_val"] = _chosen_obj["symbol"]
-                    if _chosen_obj.get("strategy_type"):
-                        st.session_state["tg_strategy_type"] = _chosen_obj["strategy_type"]
-                    st.session_state["tg_xray_rules"] = _chosen_obj.get("xray_rules", {})
-                    for _k, _v in _p.items():
-                        if _k.startswith("tg_"):
-                            st.session_state[_k] = _v
-                    st.session_state["ui_active_lab_strategy_name"] = _chosen_lab_name
-                    st.toast(f"✅ Estratégia '{_chosen_lab_name}' aplicada a todos os filtros de teste!")
-                    st.rerun()
+            st.button(
+                "⚡ Aplicar nos Filtros de Teste",
+                type="primary",
+                use_container_width=True,
+                key="ui_apply_lab_strategy_btn",
+                on_click=_apply_lab_strategy_cb,
+            )
+        if st.session_state.pop("ui_lab_applied_toast", None):
+            st.toast(f"✅ Estratégia '{st.session_state.get('ui_active_lab_strategy_name', '')}' aplicada a todos os filtros de teste!")
         if st.session_state.get("ui_active_lab_strategy_name"):
             st.caption(f"📌 Estratégia ativa nos filtros: **{st.session_state['ui_active_lab_strategy_name']}** (os valores base guardados mantêm-se protegidos).")
 
