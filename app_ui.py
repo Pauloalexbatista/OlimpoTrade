@@ -717,19 +717,43 @@ slippage_pct = st.session_state.get('slippage_pct_val', 0.05)
 logger = setup_logging()
 import variables_registry as _vr_global
 _vr_global.initialize_variables_registry()
-# 7. Estrutura Principal em 3 Partes Distintas (+ Gaveta de Arquivo OFF opcional)
+# 7. Menu Principal em 3 Fases Distintas (+ Gaveta de Arquivo OFF opcional)
+st.markdown(
+    """
+    <div style="background:#f8fafc;border:1px solid #e2e8f0;border-radius:10px;padding:10px 14px;margin-bottom:10px;">
+        <div style="font-size:0.82rem;font-weight:700;color:#334155;margin-bottom:6px;">
+            🧭 MENU PRINCIPAL — Fluxo das 3 Fases do OlimpoTrade
+        </div>
+        <div style="display:grid;grid-template-columns:repeat(3,minmax(180px,1fr));gap:10px;font-size:0.8rem;color:#475569;">
+            <div style="background:#ffffff;border-left:4px solid #4f46e5;padding:7px 10px;border-radius:6px;">
+                <b>1. 🧪 Fase 1 — Laboratório &amp; Testes</b><br>
+                <span>🎮 Simulador · 🤖 Otimizador · 🔬 Estudo Histórico &amp; Lab</span>
+            </div>
+            <div style="background:#ffffff;border-left:4px solid #0284c7;padding:7px 10px;border-radius:6px;">
+                <b>2. 📡 Fase 2 — Tempo Real (Simulação / Paper)</b><br>
+                <span>📋 Ficha de Estágio · 🦙 Sala Alpaca 24h · 🟡 Binance Testnet</span>
+            </div>
+            <div style="background:#ffffff;border-left:4px solid #10b981;padding:7px 10px;border-radius:6px;">
+                <b>3. 🤖 Fase 3 — Bot ON (Produção &amp; VPS 24h)</b><br>
+                <span>⚙️ Controlo VPS 24h · 🛡️ Travões de Risco &amp; Kill-Switch</span>
+            </div>
+        </div>
+    </div>
+    """,
+    unsafe_allow_html=True,
+)
 if show_legacy_archive:
     stage_lab, stage_paper, stage_live, stage_archive = st.tabs([
-        "1. 🧪 Laboratório de Estratégias",
-        "2. 📡 Teste em Tempo Real (API em OFF)",
-        "3. 🤖 Bot ON (Produção & VPS 24h)",
-        "🗄️ Arquivo Antigo (4 Ferramentas em OFF)",
+        "1. 🧪 Fase 1: Laboratório & Testes",
+        "2. 📡 Fase 2: Tempo Real (Simulação / Paper)",
+        "3. 🤖 Fase 3: Bot ON (Produção & VPS 24h)",
+        "🗄️ Arquivo Antigo (3 Ferramentas em OFF)",
     ])
 else:
     stage_lab, stage_paper, stage_live = st.tabs([
-        "1. 🧪 Laboratório de Estratégias",
-        "2. 📡 Teste em Tempo Real (API em OFF)",
-        "3. 🤖 Bot ON (Produção & VPS 24h)",
+        "1. 🧪 Fase 1: Laboratório & Testes",
+        "2. 📡 Fase 2: Tempo Real (Simulação / Paper)",
+        "3. 🤖 Fase 3: Bot ON (Produção & VPS 24h)",
     ])
     stage_archive = None
 
@@ -739,18 +763,49 @@ with stage_lab:
                 border-radius:12px;padding:16px 20px;margin-bottom:14px;
                 box-shadow:0 2px 10px rgba(15,23,42,0.04);">
         <h3 style="margin:0 0 5px 0;color:#0f172a;font-size:1.2rem;">
-            🧪 Parte 1 — Laboratório de Estratégias (Dados Sintéticos & Passado Real)
+            🧪 Fase 1 — Laboratório de Estratégias &amp; Estudo Histórico
         </h3>
         <p style="margin:0;color:#475569;font-size:0.9rem;line-height:1.5;">
-            Cria e testa estratégias em cenários inventados (<i>Lateralização Eterna, Alta, Baixa</i>) ou no histórico real
-            (<i>BTC, ETH, SOL</i>) usando o painel <b>💛 Centro de Comando Global</b> acima. Quando estiveres satisfeito com uma estratégia,
-            leva-a para a <b>Parte 2</b>.
+            Estuda o histórico por moeda no <b>Lab Matemático</b>, guarda estratégias base com as suas variáveis próprias e
+            aplica-as no <b>Simulador Principal</b> ou no <b>Otimizador</b> antes de avançar para a <b>Fase 2</b>.
         </p>
     </div>
     """, unsafe_allow_html=True)
-    tab_trader_game, tab_auto_trainer = st.tabs([
+
+    from lab_strategies_store import load_lab_strategies as _load_lab_strats_ui
+    _lab_strats = _load_lab_strats_ui()
+    if _lab_strats:
+        _c_sel, _c_btn = st.columns([3, 1.3])
+        with _c_sel:
+            _strat_names = [s["name"] for s in _lab_strats]
+            _chosen_lab_name = st.selectbox(
+                "🧬 Carregar Estratégia Base do Lab para os Filtros de Teste:",
+                _strat_names,
+                key="ui_selected_lab_strategy",
+            )
+        with _c_btn:
+            st.markdown("<div style='height:26px'></div>", unsafe_allow_html=True)
+            if st.button("⚡ Aplicar nos Filtros de Teste", type="primary", use_container_width=True, key="ui_apply_lab_strategy_btn"):
+                _chosen_obj = next((s for s in _lab_strats if s["name"] == _chosen_lab_name), None)
+                if _chosen_obj:
+                    _p = _chosen_obj.get("params", {})
+                    if _chosen_obj.get("symbol"):
+                        st.session_state["symbol_val"] = _chosen_obj["symbol"]
+                    if _chosen_obj.get("strategy_type"):
+                        st.session_state["tg_strategy_type"] = _chosen_obj["strategy_type"]
+                    for _k, _v in _p.items():
+                        if _k.startswith("tg_"):
+                            st.session_state[_k] = _v
+                    st.session_state["ui_active_lab_strategy_name"] = _chosen_lab_name
+                    st.toast(f"✅ Estratégia '{_chosen_lab_name}' aplicada a todos os filtros de teste!")
+                    st.rerun()
+        if st.session_state.get("ui_active_lab_strategy_name"):
+            st.caption(f"📌 Estratégia ativa nos filtros: **{st.session_state['ui_active_lab_strategy_name']}** (os valores base guardados mantêm-se protegidos).")
+
+    tab_trader_game, tab_auto_trainer, tab_math_lab_on = st.tabs([
         "🎮 Simulador Principal (Sintético + Histórico Real)",
         "🤖 Otimizador & Comparador Automático",
+        "🔬 Estudo Histórico & Lab Matemático",
     ])
 # Ação do Botão Principal do Backtester
 if run_button:
@@ -4782,6 +4837,10 @@ with tab_auto_trainer:
     import tab_auto_trainer as _tab_auto_trainer
     _tab_auto_trainer.render()
 
+with tab_math_lab_on:
+    import tab_math_lab as _tab_math_lab_on
+    _tab_math_lab_on.render()
+
 with stage_paper:
     import tab_stage2_paper as _tab_stage2
     _tab_stage2.render()
@@ -4792,18 +4851,15 @@ with stage_live:
 
 if stage_archive is not None:
     with stage_archive:
-        st.info("🗄️ **Arquivo de Ferramentas Antigas (OFF):** Nada foi apagado — todas as abas antigas continuam preservadas aqui para consulta.")
-        _arch_t1, _arch_t2, _arch_t3, _arch_t4 = st.tabs([
+        st.info("🗄️ **Arquivo de Ferramentas Antigas (OFF):** O Lab Matemático já foi promovido para a Fase 1. As restantes 3 abas antigas continuam preservadas aqui para consulta.")
+        _arch_t1, _arch_t2, _arch_t4 = st.tabs([
             "📈 Simulação Clássica",
             "🔬 Simulador Antigo",
-            "🎛️ Lab Matemático",
             "🧠 Cérebro DNA Antigo",
         ])
         with _arch_t1:
             _render_legacy_backtest()
         with _arch_t2:
             _render_legacy_simulator()
-        with _arch_t3:
-            _render_legacy_math_lab()
         with _arch_t4:
             _render_legacy_bot_brain()

@@ -116,14 +116,17 @@ def recalculate_math_df():
     if st.session_state.math_source == "Sintetico":
         prices = st.session_state.math_prices
         timestamps = [f"V{idx}" for idx in range(len(prices))]
+        df = pd.DataFrame({'price': prices, 'timestamp': timestamps})
     else:
         if "math_df_real" not in st.session_state or st.session_state.math_df_real is None:
             load_global_binance_data_helper()
         df_real = st.session_state.math_df_real
         prices = df_real["close"].tolist()
-        timestamps = df_real["timestamp"].tolist()
-        
-    df = pd.DataFrame({'price': prices, 'timestamp': timestamps})
+        timestamps = df_real["timestamp"].tolist() if "timestamp" in df_real.columns else [str(i) for i in df_real.index]
+        df = pd.DataFrame({'price': prices, 'timestamp': timestamps})
+        for col in ("high", "low", "volume"):
+            if col in df_real.columns:
+                df[col] = df_real[col].astype(float).tolist()
     df[f'sma_{p2}'] = df['price'].rolling(window=p2).mean()
     df[f'sma_{p3}'] = df['price'].rolling(window=p3).mean()
     df[f'sma_{p4}'] = df['price'].rolling(window=p4).mean()
@@ -157,6 +160,21 @@ def recalculate_math_df():
     else:
         tr = df['price'].diff().abs()
     df['atr_14'] = tr.rolling(window=14).mean()
+
+    # ADX(14), Separação P2-P3 (%) e Rácio de Volume (das estratégias novas)
+    df['sep_p2_p3_pct'] = ((df[f'sma_{p2}'] - df[f'sma_{p3}']).abs() / (df[f'sma_{p3}'] + 1e-9)) * 100.0
+    if 'volume' in df.columns and df['volume'].sum() > 0:
+        vol_ma = df['volume'].rolling(window=20).mean()
+        df['vol_ratio'] = df['volume'] / (vol_ma + 1e-9)
+    else:
+        df['vol_ratio'] = 1.0
+    try:
+        import ta
+        h_s = df['high'] if 'high' in df.columns else df['price']
+        l_s = df['low'] if 'low' in df.columns else df['price']
+        df['adx_14'] = ta.trend.ADXIndicator(high=h_s, low=l_s, close=df['price'], window=14).adx()
+    except Exception:
+        df['adx_14'] = 20.0
     
     # Pre-calculate regimes
     regimes = []
@@ -195,28 +213,32 @@ def classify_regime_row(row, p2, p3, p4, p5, p6):
     else:
         return "LATERAL"
 
-def find_structural_points(df):
+def find_structural_points(df, min_gain_pct=None, lookahead=None):
+    if min_gain_pct is None:
+        min_gain_pct = float(st.session_state.get("math_min_gain_pct", 0.8) or 0.8)
+    if lookahead is None:
+        lookahead = int(st.session_state.get("math_lookahead", 30) or 30)
     prices = df["price"].tolist()
     n = len(prices)
     fundos = []
     topos = []
-    for i in range(10, n - 30):
+    for i in range(10, n - lookahead):
         p_curr = prices[i]
         is_min = all(p_curr <= prices[j] for j in range(i-10, i+11))
         if is_min:
-            future_prices = prices[i:i+30]
+            future_prices = prices[i:i+lookahead]
             max_future = max(future_prices)
             future_idx = future_prices.index(max_future) + i
             gain_pct = (max_future - p_curr) / p_curr * 100
-            if gain_pct >= 0.8:
+            if gain_pct >= min_gain_pct:
                 fundos.append({"idx_fundo": i, "price_fundo": p_curr, "idx_topo": future_idx, "price_topo": max_future, "gain_pct": gain_pct})
         is_max = all(p_curr >= prices[j] for j in range(i-10, i+11))
         if is_max:
-            future_prices = prices[i:i+30]
+            future_prices = prices[i:i+lookahead]
             min_future = min(future_prices)
             future_idx = future_prices.index(min_future) + i
             loss_pct = (p_curr - min_future) / p_curr * 100
-            if loss_pct >= 0.8:
+            if loss_pct >= min_gain_pct:
                 topos.append({"idx_topo": i, "price_topo": p_curr, "idx_fundo": future_idx, "price_fundo": min_future, "loss_pct": loss_pct})
     fundos = sorted(fundos, key=lambda x: x["gain_pct"], reverse=True)
     topos = sorted(topos, key=lambda x: x["loss_pct"], reverse=True)
@@ -358,6 +380,9 @@ def get_pattern_stats(points_list, df, regime_filter=None):
             "bb": df['bb_dist'].iloc[idx] if 'bb_dist' in df.columns and not pd.isna(df['bb_dist'].iloc[idx]) else 50.0,
             "macd": df['macd_hist'].iloc[idx] if 'macd_hist' in df.columns and not pd.isna(df['macd_hist'].iloc[idx]) else 0.0,
             "atr": df['atr_14'].iloc[idx] if 'atr_14' in df.columns and not pd.isna(df['atr_14'].iloc[idx]) else 0.0,
+            "adx": df['adx_14'].iloc[idx] if 'adx_14' in df.columns and not pd.isna(df['adx_14'].iloc[idx]) else 20.0,
+            "sep_p2_p3_pct": df['sep_p2_p3_pct'].iloc[idx] if 'sep_p2_p3_pct' in df.columns and not pd.isna(df['sep_p2_p3_pct'].iloc[idx]) else 0.0,
+            "vol_ratio": df['vol_ratio'].iloc[idx] if 'vol_ratio' in df.columns and not pd.isna(df['vol_ratio'].iloc[idx]) else 1.0,
             "Volatilidade": df['volatility'].iloc[idx] if 'volatility' in df.columns and not pd.isna(df['volatility'].iloc[idx]) else 0.0,
             # Exit values
             "Velocidade Saída": vel_exit,
@@ -440,6 +465,224 @@ def load_uploaded_csv(uploaded_file):
         st.error(f"Erro ao processar o CSV: {str(e)}")
         return False
 
+def _render_historical_study_and_strategy_builder():
+    """Painel de estudo histórico multi-moeda (até 10 anos) + criação de Estratégias Base."""
+    from datetime import datetime, timedelta, timezone
+    from lab_strategies_store import (
+        TOP_10_COINS,
+        delete_lab_strategy,
+        fetch_historical_range,
+        load_lab_strategies,
+        save_lab_strategy,
+    )
+
+    st.markdown("#### 🔬 Estudo Histórico por Moeda & Criador de Estratégias Base")
+    st.caption(
+        "Analisa até 10 anos de histórico (com cache local em SQLite), descobre como estavam todas as variáveis "
+        "nos momentos de lucro acima do % definido e guarda estratégias base com os seus valores próprios."
+    )
+
+    c_sym, c_tf, c_per = st.columns([1.2, 0.8, 1.3])
+    with c_sym:
+        coin_choice = st.selectbox("Moeda (Top 10 ou outra):", TOP_10_COINS + ["Outra (manual)..."], key="lab_coin_choice")
+        if coin_choice == "Outra (manual)...":
+            study_symbol = st.text_input("Par Binance:", value="BTC/USDT", key="lab_custom_coin").strip().upper()
+        else:
+            study_symbol = coin_choice
+    with c_tf:
+        study_tf = st.selectbox("Timeframe:", ["1h", "4h", "1d", "15m"], index=0, key="lab_study_tf")
+    with c_per:
+        period_mode = st.selectbox(
+            "Período Histórico:",
+            ["3 Meses", "6 Meses", "1 Ano", "2 Anos", "4 Anos", "10 Anos", "Intervalo Personalizado"],
+            index=2,
+            key="lab_period_mode",
+        )
+
+    now_utc = datetime.now(timezone.utc)
+    if period_mode == "Intervalo Personalizado":
+        cd1, cd2 = st.columns(2)
+        with cd1:
+            d_start = st.date_input("De:", value=(now_utc - timedelta(days=365)).date(), key="lab_date_start")
+        with cd2:
+            d_end = st.date_input("Até:", value=now_utc.date(), key="lab_date_end")
+        start_dt = datetime(d_start.year, d_start.month, d_start.day, tzinfo=timezone.utc)
+        end_dt = datetime(d_end.year, d_end.month, d_end.day, 23, 59, 59, tzinfo=timezone.utc)
+        period_label = f"{d_start} → {d_end}"
+    else:
+        days_map = {
+            "3 Meses": 90,
+            "6 Meses": 180,
+            "1 Ano": 365,
+            "2 Anos": 730,
+            "4 Anos": 1460,
+            "10 Anos": 3650,
+        }
+        start_dt = now_utc - timedelta(days=days_map.get(period_mode, 365))
+        end_dt = now_utc
+        period_label = period_mode
+
+    if period_mode in ("4 Anos", "10 Anos") and study_tf == "15m":
+        st.warning("⚠️ 4–10 anos em `15m` gera centenas de milhares de velas. Para ciclos longos recomenda-se `1h`, `4h` ou `1d`.")
+
+    with st.expander("⚙️ Configurações do Estudo & Variáveis Base", expanded=False):
+        cfg1, cfg2, cfg3, cfg4 = st.columns(4)
+        with cfg1:
+            min_gain_pct = st.number_input("Lucro/Queda Mínimo (%):", min_value=0.2, max_value=20.0, value=float(st.session_state.get("math_min_gain_pct", 1.0)), step=0.1, key="lab_cfg_min_gain")
+            lookahead = st.number_input("Janela Futura (velas):", min_value=5, max_value=200, value=int(st.session_state.get("math_lookahead", 30)), step=5, key="lab_cfg_lookahead")
+        with cfg2:
+            lp2 = st.number_input("Média P2:", min_value=2, max_value=50, value=int(st.session_state.get("tg_p2", 5)), key="lab_cfg_p2")
+            lp3 = st.number_input("Média P3:", min_value=3, max_value=100, value=int(st.session_state.get("tg_p3", 13)), key="lab_cfg_p3")
+            lp4 = st.number_input("Média P4:", min_value=5, max_value=150, value=int(st.session_state.get("tg_p4", 21)), key="lab_cfg_p4")
+        with cfg3:
+            lp5 = st.number_input("Média P5:", min_value=10, max_value=250, value=int(st.session_state.get("tg_p5", 55)), key="lab_cfg_p5")
+            lp6 = st.number_input("Média P6:", min_value=20, max_value=400, value=int(st.session_state.get("tg_p6", 144)), key="lab_cfg_p6")
+            adx_thr = st.number_input("ADX Limiar:", min_value=10.0, max_value=50.0, value=27.0, step=1.0, key="lab_cfg_adx")
+        with cfg4:
+            sl_base = st.number_input("Stop Loss (%):", min_value=0.0, max_value=25.0, value=float(st.session_state.get("tg_sl_pct", 2.0)), step=0.5, key="lab_cfg_sl")
+            tp_base = st.number_input("Take Profit (%):", min_value=0.0, max_value=50.0, value=float(st.session_state.get("tg_tp_pct", 7.0)), step=0.5, key="lab_cfg_tp")
+            ts_base = st.number_input("Trailing Stop (%):", min_value=0.0, max_value=20.0, value=float(st.session_state.get("tg_ts_pct", 1.5)), step=0.5, key="lab_cfg_ts")
+
+        st.session_state["math_min_gain_pct"] = float(min_gain_pct)
+        st.session_state["math_lookahead"] = int(lookahead)
+
+    if st.button("📥 Carregar Histórico & Analisar Momentos de Lucro", type="primary", use_container_width=True, key="lab_btn_fetch_analyze"):
+        prog = st.progress(0.05, text=f"A carregar {study_symbol} ({study_tf}) — {period_label}...")
+        try:
+            def _cb(pct, n_rows):
+                prog.progress(min(0.95, max(0.05, pct)), text=f"A descarregar {study_symbol} ({study_tf})... {n_rows} velas")
+
+            df_hist = fetch_historical_range(study_symbol, study_tf, start_dt, end_dt, progress_cb=_cb)
+            prog.progress(1.0, text="Concluído!")
+            if df_hist is None or df_hist.empty:
+                st.error(f"Sem dados obtidos para {study_symbol} ({study_tf}).")
+            else:
+                df_hist = df_hist.copy()
+                df_hist["timestamp"] = df_hist.index.astype(str)
+                st.session_state["symbol_val"] = study_symbol
+                st.session_state["tg_p2"] = int(st.session_state.get("lab_cfg_p2", 5))
+                st.session_state["tg_p3"] = int(st.session_state.get("lab_cfg_p3", 13))
+                st.session_state["tg_p4"] = int(st.session_state.get("lab_cfg_p4", 21))
+                st.session_state["tg_p5"] = int(st.session_state.get("lab_cfg_p5", 55))
+                st.session_state["tg_p6"] = int(st.session_state.get("lab_cfg_p6", 144))
+                st.session_state["math_df_real"] = df_hist
+                st.session_state["math_last_study_meta"] = {
+                    "symbol": study_symbol,
+                    "timeframe": study_tf,
+                    "period_label": period_label,
+                    "candles": len(df_hist),
+                }
+                recalculate_math_df()
+                st.session_state["math_step"] = len(st.session_state.math_df)
+                st.rerun()
+        except Exception as exc:
+            st.error(f"Erro ao analisar histórico: {exc}")
+
+    meta = st.session_state.get("math_last_study_meta")
+    if meta and "math_df" in st.session_state and st.session_state.math_df is not None and len(st.session_state.math_df) > 40:
+        df_m = st.session_state.math_df
+        min_g = float(st.session_state.get("math_min_gain_pct", 1.0))
+        look_n = int(st.session_state.get("math_lookahead", 30))
+        fundos_m, topos_m = find_structural_points(df_m, min_gain_pct=min_g, lookahead=look_n)
+        st.success(
+            f"✅ **{meta['symbol']} ({meta['timeframe']})** · Período: **{meta['period_label']}** · "
+            f"**{meta['candles']} velas** · Encontrados **{len(fundos_m)} fundos (≥+{min_g:.1f}%)** e **{len(topos_m)} topos (≤-{min_g:.1f}%)**."
+        )
+
+        df_opp_m = get_pattern_stats(fundos_m, df_m)
+        if not df_opp_m.empty:
+            adx_med = float(df_opp_m["adx"].median()) if "adx" in df_opp_m.columns else 25.0
+            rsi_med = float(df_opp_m["rsi"].median()) if "rsi" in df_opp_m.columns else 40.0
+            sep_med = float(df_opp_m["sep_p2_p3_pct"].median()) if "sep_p2_p3_pct" in df_opp_m.columns else 0.15
+            vol_med = float(df_opp_m["vol_ratio"].median()) if "vol_ratio" in df_opp_m.columns else 1.0
+            macd_pos_pct = float((df_opp_m["macd"] > 0).mean() * 100) if "macd" in df_opp_m.columns else 50.0
+            strt_med = float(df_opp_m["Stretching"].median()) if "Stretching" in df_opp_m.columns else 1.0
+
+            m1, m2, m3, m4, m5, m6 = st.columns(6)
+            m1.metric("ADX Mediano", f"{adx_med:.1f}")
+            m2.metric("RSI Mediano", f"{rsi_med:.1f}")
+            m3.metric("Sep P2-P3", f"{sep_med:.2f}%")
+            m4.metric("Stretching", f"{strt_med:.2f}%")
+            m5.metric("Vol Ratio", f"{vol_med:.2f}x")
+            m6.metric("MACD > 0", f"{macd_pos_pct:.0f}%")
+
+            with st.expander("💾 Guardar Estratégia Base a partir deste Estudo", expanded=False):
+                default_name = f"{meta['symbol'].replace('/', '')}_{meta['timeframe']}_{min_g:.1f}pct"
+                s_name = st.text_input("Nome da Estratégia:", value=default_name, key="lab_save_strat_name")
+                s_type = st.selectbox(
+                    "Motor de Estratégia Associado:",
+                    [
+                        "🦎 Camaleão ADX (3 Mercados — Lateral + Tendência)",
+                        "🔄 Reversão à Média (Bollinger + RSI)",
+                        "🐛 Lagarta (5 Linhas P2..P6)",
+                        "🧠 Cérebro IA (Quantum Consensus)",
+                    ],
+                    key="lab_save_strat_type",
+                )
+                c_f1, c_f2, c_f3, c_f4 = st.columns(4)
+                f_sqz = c_f1.checkbox("Filtro Squeeze", value=(strt_med < 1.2), key="lab_save_sqz")
+                f_mom = c_f2.checkbox("Filtro Momentum", value=True, key="lab_save_mom")
+                f_macd = c_f3.checkbox("Filtro MACD", value=(macd_pos_pct >= 55.0), key="lab_save_macd")
+                f_vol = c_f4.checkbox("Filtro Volume", value=(vol_med >= 1.2), key="lab_save_vol")
+
+                if st.button("💾 Guardar Estratégia Base (Valores Imutáveis)", type="primary", key="lab_btn_save_strat"):
+                    entry = {
+                        "name": s_name.strip(),
+                        "symbol": meta["symbol"],
+                        "timeframe": meta["timeframe"],
+                        "period_label": meta["period_label"],
+                        "min_gain_pct": min_g,
+                        "lookahead": look_n,
+                        "strategy_type": s_type,
+                        "params": {
+                            "tg_p2": int(st.session_state.get("lab_cfg_p2", 5)),
+                            "tg_p3": int(st.session_state.get("lab_cfg_p3", 13)),
+                            "tg_p4": int(st.session_state.get("lab_cfg_p4", 21)),
+                            "tg_p5": int(st.session_state.get("lab_cfg_p5", 55)),
+                            "tg_p6": int(st.session_state.get("lab_cfg_p6", 144)),
+                            "tg_sl_pct": float(st.session_state.get("lab_cfg_sl", 2.0)),
+                            "tg_tp_pct": float(st.session_state.get("lab_cfg_tp", 7.0)),
+                            "tg_ts_pct": float(st.session_state.get("lab_cfg_ts", 1.5)),
+                            "tg_min_p2_p3_pct": round(sep_med, 2),
+                            "tg_lagarta_min_disp": round(strt_med, 2),
+                            "tg_filter_squeeze_active": bool(f_sqz),
+                            "tg_filter_momentum_active": bool(f_mom),
+                            "tg_filter_macd_active": bool(f_macd),
+                            "tg_filter_volume_active": bool(f_vol),
+                            "tg_volume_threshold_pct": round(max(0.0, (vol_med - 1.0) * 100.0), 1),
+                            "adx_threshold": float(st.session_state.get("lab_cfg_adx", 27.0)),
+                        },
+                        "stats_summary": {
+                            "fundos": len(fundos_m),
+                            "topos": len(topos_m),
+                            "adx_median": round(adx_med, 2),
+                            "rsi_median": round(rsi_med, 2),
+                            "sep_p2_p3_median": round(sep_med, 3),
+                            "stretching_median": round(strt_med, 3),
+                            "vol_ratio_median": round(vol_med, 2),
+                        },
+                        "created_at": datetime.now(timezone.utc).isoformat(),
+                    }
+                    save_lab_strategy(entry)
+                    st.success(f"⭐ Estratégia `{s_name}` guardada em `lab_strategies.json`! Já podes aplicá-la nos Testes (Fase 1).")
+
+    saved_strats = load_lab_strategies()
+    if saved_strats:
+        with st.expander(f"📚 Estratégias Base Guardadas ({len(saved_strats)})", expanded=False):
+            for s in saved_strats:
+                cs1, cs2 = st.columns([4, 1])
+                p = s.get("params", {})
+                cs1.markdown(
+                    f"**{s['name']}** — `{s['symbol']} ({s['timeframe']})` · {s.get('period_label', '')} · "
+                    f"Lucro≥`{s.get('min_gain_pct', 1.0)}%` · `P2={p.get('tg_p2')}, P3={p.get('tg_p3')}, P4={p.get('tg_p4')}` · "
+                    f"`SL={p.get('tg_sl_pct')}% / TP={p.get('tg_tp_pct')}%`"
+                )
+                if cs2.button("🗑️", key=f"del_lab_strat_{s['name']}"):
+                    delete_lab_strategy(s["name"])
+                    st.rerun()
+    st.markdown("---")
+
+
 def render():
     st.markdown("""<div style='background: linear-gradient(135deg, #1e3a8a 0%, #0d1b2a 100%); padding: 25px; border-radius: 12px; margin-bottom: 20px; color: white;'>
 <h1 style='margin:0; font-size: 2.2rem;'>🧪 Laboratorio Matematico & Regimes Adaptativos</h1>
@@ -455,6 +698,8 @@ def render():
 3. **Mineração de Fundos & Topos:** Identifica pontos estruturais (oportunidades de compra e ameaças de saída) e guarda essas lições na Base de Conhecimento (`bot_knowledge_base.json`).
 4. **Motor de Consenso:** Cruza todas as lições guardadas de vários testes para construir o DNA de Consenso do Bot (`bot_consensus_dna.json`).
 """)
+
+    _render_historical_study_and_strategy_builder()
     
     # 1. Setup Session States
     if 'math_prices' not in st.session_state:

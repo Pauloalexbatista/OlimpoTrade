@@ -130,78 +130,167 @@ def render():
     st.caption(f"🧬 Centro de Comando: **P2={p2} · P3={p3} · P4={p4} · P5={p5} · P6={p6} · SL={sl_pct}%**")
 
     # Estado persistente do Bot 24h na VPS (mantém-se ligado mesmo com PC desligado!)
+    is_sim_mode = bool(bot_state.get("sim_mode", sim_mode))
     if is_bot_running:
         from streamlit_autorefresh import st_autorefresh
 
         interval = int(bot_state.get("interval", 60))
         st_autorefresh(interval=interval * 1000, key="alpaca_autorefresh")
         last_msg = bot_state.get("last_message", "A aguardar próximo ciclo na VPS...")
-        mode_tag = "🧪 SIMULAÇÃO" if bot_state.get("sim_mode", True) else "🌐 ALPACA API"
+        mode_tag = "🧪 SIMULAÇÃO LOCAL (sem ordens na corretora)" if is_sim_mode else "🌐 ALPACA PAPER/LIVE API"
         sim_pnl = float(bot_state.get("sim_total_pnl_usd", 0.0) or 0.0)
         sim_cnt = int(bot_state.get("sim_trades_count", 0) or 0)
-        sim_extra = f" | Trades SIM: **{sim_cnt}** (**{sim_pnl:+.2f}$**)" if bot_state.get("sim_mode", True) else ""
-        st.success(
-            f"🟢 **Bot ATIVO 24h na VPS ({mode_tag})** — **{bot_state.get('symbol')}** | **{bot_state.get('strategy')}** | "
-            f"**${float(bot_state.get('capital', 100)):.0f}/ordem** | ciclo **{interval}s**{sim_extra} · Último: `{last_msg}`"
+        sim_wins = int(bot_state.get("sim_wins", 0) or 0)
+        wr_txt = f" ({(sim_wins / sim_cnt * 100):.0f}% win)" if sim_cnt > 0 else ""
+        sim_pos = bot_state.get("sim_position")
+        last_px = bot_state.get("last_price")
+        pos_badge = (
+            f"🟢 Posição aberta @ &#36;{float(sim_pos['entry_price']):,.2f}"
+            if sim_pos
+            else "⚪ Sem posição aberta (a aguardar sinal BUY)"
         )
-        # Atualiza o gráfico ao vivo a partir da Alpaca
+        px_txt = f"&#36;{float(last_px):,.2f}" if last_px else "—"
+        st.markdown(
+            f"""
+            <div style="background:#ecfdf5;border:1px solid #a7f3d0;border-left:6px solid #10b981;
+                        border-radius:10px;padding:12px 16px;margin-bottom:12px;color:#065f46;font-size:0.9rem;">
+                <div style="display:flex;flex-wrap:wrap;justify-content:space-between;gap:8px;align-items:center;">
+                    <div>
+                        <span style="font-weight:700;font-size:1rem;">🟢 BOT ON — 24h na VPS</span>
+                        &nbsp;|&nbsp; <b>{mode_tag}</b>
+                        &nbsp;|&nbsp; Ativo: <b>{bot_state.get('symbol')}</b>
+                        &nbsp;|&nbsp; Estratégia: <b>{bot_state.get('strategy')}</b>
+                    </div>
+                    <div style="font-weight:600;">
+                        Preço atual: {px_txt} &nbsp;|&nbsp; {pos_badge}
+                    </div>
+                </div>
+                <div style="margin-top:6px;font-size:0.84rem;color:#047857;">
+                    Capital/ordem: <b>&#36;{float(bot_state.get('capital', 100)):.0f}</b>
+                    &nbsp;·&nbsp; Ciclo: <b>{interval}s</b>
+                    &nbsp;·&nbsp; Trades SIM: <b>{sim_cnt}</b>{wr_txt} (P&amp;L fechado: <b>{sim_pnl:+.2f}&#36;</b>)
+                    &nbsp;·&nbsp; Último evento: <code>{last_msg}</code>
+                </div>
+            </div>
+            """,
+            unsafe_allow_html=True,
+        )
         bot_symbol = bot_state.get("symbol", bot_symbol)
+    else:
+        st.markdown(
+            """
+            <div style="background:#fef2f2;border:1px solid #fecaca;border-left:6px solid #ef4444;
+                        border-radius:10px;padding:10px 16px;margin-bottom:12px;color:#991b1b;font-size:0.9rem;">
+                <b>🔴 BOT OFF (Parado)</b> — Configura o ativo, estratégia e clica em <b>▶️ Iniciar</b> para ativar a monitorização 24h na VPS.
+            </div>
+            """,
+            unsafe_allow_html=True,
+        )
 
     # ── Ecrã Principal 50% / 50%: Gráfico ao Vivo + Lista de Movimentos ────────
     col_chart, col_moves = st.columns([1.05, 1.0])
     with col_chart:
-        _render_live_chart(bot_symbol, p2, p3, p4, p5, p6)
+        _render_live_chart(bot_symbol, p2, p3, p4, p5, p6, bot_state=bot_state)
     with col_moves:
         _render_market_checks_log()
 
-    # ── Rodapé compacto: Posições | Ordens | Log ───────────────────────────────
+    # ── Rodapé compacto: Posições | Trades/Ordens | Log de Eventos ─────────────
+    from alpaca_bot_runner import get_checks_csv_file, get_sim_trades_file
     col_pos, col_ord, col_log = st.columns(3)
     with col_pos:
-        st.markdown("**📊 Posições Abertas**")
-        try:
-            positions = get_positions()
-            if positions:
-                df_pos = pd.DataFrame(positions)
-                df_pos["unrealized_plpc"] = df_pos["unrealized_plpc"].map(lambda x: f"{x:.2f}%")
-                df_pos["unrealized_pl"] = df_pos["unrealized_pl"].map(lambda x: f"${x:+.2f}")
-                df_pos.columns = ["Símbolo", "Qty", "Entrada", "Atual", "P&L ($)", "P&L (%)", "Dir."]
-                st.dataframe(df_pos, use_container_width=True, height=150, hide_index=True)
+        st.markdown("**📊 Posição Atual (Simulação)**" if is_sim_mode else "**📊 Posições Abertas (Alpaca)**")
+        if is_sim_mode:
+            sim_pos = bot_state.get("sim_position")
+            if sim_pos:
+                entry_p = float(sim_pos["entry_price"])
+                cur_p = float(bot_state.get("last_price") or entry_p)
+                cap_p = float(sim_pos.get("capital", 100.0))
+                pnl_pct = (cur_p - entry_p) / entry_p * 100.0 if entry_p > 0 else 0.0
+                pnl_usd = cap_p * (pnl_pct / 100.0)
+                df_sim_pos = pd.DataFrame([{
+                    "Ativo": sim_pos.get("symbol", bot_symbol),
+                    "Entrada ($)": round(entry_p, 2),
+                    "Atual ($)": round(cur_p, 2),
+                    "Capital ($)": round(cap_p, 2),
+                    "P&L ($)": f"{pnl_usd:+.2f}$",
+                    "P&L (%)": f"{pnl_pct:+.2f}%",
+                }])
+                st.dataframe(df_sim_pos, use_container_width=True, height=130, hide_index=True)
             else:
-                st.caption("Nenhuma posição aberta.")
-        except Exception as e:
-            st.error(f"Erro: {e}")
+                st.caption("⚪ Sem posição simulada aberta de momento.")
+        else:
+            try:
+                positions = get_positions()
+                if positions:
+                    df_pos = pd.DataFrame(positions)
+                    df_pos["unrealized_plpc"] = df_pos["unrealized_plpc"].map(lambda x: f"{x:.2f}%")
+                    df_pos["unrealized_pl"] = df_pos["unrealized_pl"].map(lambda x: f"${x:+.2f}")
+                    df_pos.columns = ["Símbolo", "Qty", "Entrada", "Atual", "P&L ($)", "P&L (%)", "Dir."]
+                    st.dataframe(df_pos, use_container_width=True, height=150, hide_index=True)
+                else:
+                    st.caption("Nenhuma posição aberta.")
+            except Exception as e:
+                st.error(f"Erro: {e}")
 
     with col_ord:
-        st.markdown("**📋 Ordens Recentes**")
-        try:
-            orders_open = get_orders(status="open", limit=5)
-            orders_closed = get_orders(status="closed", limit=5)
-            if orders_open:
-                st.dataframe(pd.DataFrame(orders_open)[["symbol", "side", "qty", "status"]], use_container_width=True, height=100, hide_index=True)
-            if orders_closed:
-                st.dataframe(pd.DataFrame(orders_closed)[["symbol", "side", "qty", "filled_avg_price", "status"]], use_container_width=True, height=150, hide_index=True)
-            if not orders_open and not orders_closed:
-                st.caption("Nenhuma ordem recente.")
-        except Exception as e:
-            st.error(f"Erro: {e}")
+        st.markdown("**🧾 Trades Simulados Fechados**" if is_sim_mode else "**📋 Ordens Recentes (Ativo Atual)**")
+        if is_sim_mode:
+            sim_csv = get_sim_trades_file()
+            if sim_csv.exists():
+                try:
+                    df_st = pd.read_csv(sim_csv)
+                    if not df_st.empty:
+                        cols_st = [c for c in ["exit_time_utc", "symbol", "entry_price", "exit_price", "pnl_usd", "pnl_pct", "exit_reason"] if c in df_st.columns]
+                        st.dataframe(df_st[cols_st].tail(10).iloc[::-1], use_container_width=True, height=160, hide_index=True)
+                    else:
+                        st.caption("Ainda sem trades simulados fechados.")
+                except Exception as e:
+                    st.caption(f"Erro ao ler trades simulados: {e}")
+            else:
+                st.caption("Ainda sem trades simulados fechados (aguardar BUY → SELL/SL).")
+        else:
+            try:
+                target_sym = SYMBOL_MAP.get(bot_symbol, bot_symbol).replace("/", "")
+                orders_open = [o for o in get_orders(status="open", limit=10) if o.get("symbol", "").replace("/", "") == target_sym]
+                orders_closed = [o for o in get_orders(status="closed", limit=10) if o.get("symbol", "").replace("/", "") == target_sym]
+                if orders_open:
+                    st.dataframe(pd.DataFrame(orders_open)[["symbol", "side", "qty", "status"]], use_container_width=True, height=100, hide_index=True)
+                if orders_closed:
+                    st.dataframe(pd.DataFrame(orders_closed)[["symbol", "side", "qty", "filled_avg_price", "status"]], use_container_width=True, height=150, hide_index=True)
+                if not orders_open and not orders_closed:
+                    st.caption(f"Sem ordens recentes na Alpaca para {bot_symbol}.")
+            except Exception as e:
+                st.error(f"Erro: {e}")
 
     with col_log:
-        st.markdown("**📋 Log de Atividade**")
-        if st.session_state.alpaca_bot_log:
-            for entry in reversed(st.session_state.alpaca_bot_log[-8:]):
-                if "BUY" in entry:
-                    st.markdown(f"🟢 `{entry}`")
-                elif "SELL" in entry or "CLOSE" in entry:
-                    st.markdown(f"🔴 `{entry}`")
-                elif "Erro" in entry:
-                    st.markdown(f"❌ `{entry}`")
-                else:
+        st.markdown("**📋 Eventos & Decisões do Bot**")
+        checks_csv = get_checks_csv_file()
+        events_shown = False
+        if checks_csv.exists():
+            try:
+                df_ev = pd.read_csv(checks_csv)
+                if not df_ev.empty and "order_action" in df_ev.columns:
+                    df_sig = df_ev[(df_ev["order_action"].fillna("NONE") != "NONE") | (df_ev["signal"].isin(["BUY", "SELL"]))].tail(8).iloc[::-1]
+                    if not df_sig.empty:
+                        events_shown = True
+                        for _, r_ev in df_sig.iterrows():
+                            act = str(r_ev.get("order_action", ""))
+                            ts_ev = str(r_ev.get("timestamp_local", ""))
+                            nt_ev = str(r_ev.get("notes", ""))
+                            if "BUY" in act or r_ev.get("signal") == "BUY":
+                                st.markdown(f"🟢 `{ts_ev}` — {nt_ev}")
+                            elif "SELL" in act or "SL" in act or "CLOSE" in act or r_ev.get("signal") == "SELL":
+                                st.markdown(f"🔴 `{ts_ev}` — {nt_ev}")
+                            else:
+                                st.caption(f"`{ts_ev}` — {nt_ev}")
+            except Exception:
+                pass
+        if not events_shown:
+            if st.session_state.alpaca_bot_log:
+                for entry in reversed(st.session_state.alpaca_bot_log[-8:]):
                     st.caption(entry)
-            if st.button("🗑️ Limpar Log", key="alpaca_clear_log"):
-                st.session_state.alpaca_bot_log = []
-                st.rerun()
-        else:
-            st.caption("Sem eventos recentes.")
+            else:
+                st.caption("Sem compras/vendas registadas ainda (bot em monitorização).")
 
 
 def _render_compact_status_bar(get_market_clock, get_account):
@@ -236,13 +325,20 @@ def _render_compact_status_bar(get_market_clock, get_account):
     c7.metric("Modo", mode_txt)
 
 
-def _render_live_chart(symbol: str, p2: int, p3: int, p4: int, p5: int, p6: int):
+def _render_live_chart(symbol: str, p2: int, p3: int, p4: int, p5: int, p6: int, bot_state: dict = None):
     """Gráfico candlestick + médias P2..P6 em tempo real (metade esquerda da Sala de Controlo)."""
     import plotly.graph_objects as go
 
     st.markdown(f"**📈 Gráfico ao Vivo — {symbol} (5m)**")
     df = st.session_state.get("alpaca_last_df")
-    if df is None or df.empty or st.session_state.get("alpaca_last_symbol") != symbol:
+    last_run_token = (bot_state or {}).get("last_run_utc")
+    needs_fetch = (
+        df is None
+        or df.empty
+        or st.session_state.get("alpaca_last_symbol") != symbol
+        or (last_run_token and st.session_state.get("alpaca_last_chart_token") != last_run_token)
+    )
+    if needs_fetch:
         try:
             from alpaca_connector import get_ohlcv
             df_fetch = get_ohlcv(symbol, timeframe="5m", limit=max(p6 * 2, 120))
@@ -255,6 +351,7 @@ def _render_live_chart(symbol: str, p2: int, p3: int, p4: int, p5: int, p6: int)
                 df = df_fetch.tail(100)
                 st.session_state["alpaca_last_df"] = df
                 st.session_state["alpaca_last_symbol"] = symbol
+                st.session_state["alpaca_last_chart_token"] = last_run_token
         except Exception as e:
             st.caption(f"A aguardar dados para o gráfico: {e}")
             return
@@ -295,6 +392,18 @@ def _render_live_chart(symbol: str, p2: int, p3: int, p4: int, p5: int, p6: int)
                 line=dict(color=color, width=width),
                 opacity=0.85,
             ))
+
+    sim_pos = (bot_state or {}).get("sim_position")
+    if sim_pos and sim_pos.get("entry_price"):
+        ep = float(sim_pos["entry_price"])
+        fig.add_hline(
+            y=ep,
+            line_dash="dash",
+            line_color="#22c55e",
+            annotation_text=f"Entrada SIM @ ${ep:,.2f}",
+            annotation_position="top left",
+            annotation_font_color="#22c55e",
+        )
 
     fig.update_layout(
         height=380,
