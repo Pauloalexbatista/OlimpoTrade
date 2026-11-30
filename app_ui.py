@@ -791,6 +791,13 @@ with stage_lab:
                         st.session_state[_k] = _v
                 st.session_state["ui_active_lab_strategy_name"] = _sel
                 st.session_state["ui_lab_applied_toast"] = _sel
+                # Forçar recarga dos dados reais da moeda da estratégia no Simulador
+                for _reset_k in ("tg_data", "tg_last_calculated_smas", "tg_auto_played_done"):
+                    st.session_state.pop(_reset_k, None)
+                st.session_state["tg_trades"] = []
+                st.session_state["tg_position"] = "NONE"
+                st.session_state["tg_step"] = 50
+                st.session_state["tg_bot_mode"] = "Bot Autonomo"
 
         _c_sel, _c_btn = st.columns([3, 1.3])
         with _c_sel:
