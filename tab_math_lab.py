@@ -680,9 +680,6 @@ def _render_historical_study_and_strategy_builder():
             f"🔴 Radiografia SHORT ({len(df_short_cyc)} ciclos)",
         ])
 
-        xray_long_rules = analyze_xray_rules(df_vars, df_long_cyc)
-        xray_short_rules = analyze_xray_rules(df_vars, df_short_cyc)
-
         with tab_x_long:
             if df_long_cyc.empty:
                 st.info(f"Nenhum ciclo LONG ≥ {min_g:.1f}% encontrado neste período.")

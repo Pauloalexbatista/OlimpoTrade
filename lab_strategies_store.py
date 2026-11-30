@@ -3,6 +3,7 @@ lab_strategies_store.py — Gestão de estratégias base do Lab Matemático (`la
 e recolha paginada de histórico multi-ano (com cache em `market_data.sqlite`).
 """
 import json
+import os
 import sqlite3
 import time
 from datetime import datetime, timezone
@@ -12,7 +13,11 @@ import pandas as pd
 from market_database import MarketDatabase
 
 BASE_DIR = Path(__file__).resolve().parent
-LAB_STRATEGIES_FILE = BASE_DIR / "lab_strategies.json"
+_STATE_ENV = os.getenv("OLIMPO_STATE_DIR", "").strip()
+STATE_DIR = Path(_STATE_ENV) if _STATE_ENV else BASE_DIR
+STATE_DIR.mkdir(parents=True, exist_ok=True)
+LAB_STRATEGIES_FILE = STATE_DIR / "lab_strategies.json"
+LAB_MARKET_DB_PATH = str(STATE_DIR / "market_data.sqlite")
 
 TOP_10_COINS = [
     "BTC/USDT",
@@ -92,7 +97,7 @@ def fetch_historical_range(
     end_ms = int(end_dt.timestamp() * 1000)
     step_ms = _tf_to_ms(timeframe)
 
-    db = MarketDatabase()
+    db = MarketDatabase(db_path=LAB_MARKET_DB_PATH)
     conn = sqlite3.connect(db.db_path)
     df_cached = pd.read_sql_query(
         """
