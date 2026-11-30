@@ -783,8 +783,10 @@ with stage_lab:
                 _p = _chosen_obj.get("params", {})
                 if _chosen_obj.get("symbol"):
                     st.session_state["symbol_val"] = _chosen_obj["symbol"]
+                    st.session_state["cc_global_symbol"] = _chosen_obj["symbol"]
                 if _chosen_obj.get("strategy_type"):
                     st.session_state["tg_strategy_type"] = _chosen_obj["strategy_type"]
+                    st.session_state["cc_arena_strategy"] = _chosen_obj["strategy_type"]
                 st.session_state["tg_xray_rules"] = _chosen_obj.get("xray_rules", {})
                 for _k, _v in _p.items():
                     if _k.startswith("tg_"):
