@@ -480,6 +480,7 @@ def _render_historical_study_and_strategy_builder():
         VAR_COLUMNS,
         analyze_cycle_sl_tp_ts,
         analyze_xray_rules,
+        auto_calibrate_xray_strategy,
         compute_all_variables,
         detect_profitable_cycles,
     )
@@ -590,6 +591,7 @@ def _render_historical_study_and_strategy_builder():
                 xray_short_rules = analyze_xray_rules(df_vars, df_short_cyc)
                 risk_long = analyze_cycle_sl_tp_ts(df_vars, df_long_cyc)
                 risk_short = analyze_cycle_sl_tp_ts(df_vars, df_short_cyc)
+                calib_top, calib_best = auto_calibrate_xray_strategy(df_vars, df_long_cyc, df_short_cyc)
 
                 def _build_cycles_export(cyc_df, side_lbl):
                     if cyc_df.empty:
@@ -626,6 +628,8 @@ def _render_historical_study_and_strategy_builder():
                     "xray_short_rules": xray_short_rules,
                     "risk_long": risk_long,
                     "risk_short": risk_short,
+                    "calib_top": calib_top,
+                    "calib_best": calib_best,
                     "export_df": export_df,
                 }
                 if st.session_state.get("lab_show_legacy", False):
@@ -667,6 +671,8 @@ def _render_historical_study_and_strategy_builder():
         xray_short_rules = cache["xray_short_rules"]
         risk_long = cache.get("risk_long") or {}
         risk_short = cache.get("risk_short") or {}
+        calib_top = cache.get("calib_top")
+        calib_best = cache.get("calib_best") or {}
         export_df = cache.get("export_df")
 
         st.success(
@@ -814,9 +820,19 @@ def _render_historical_study_and_strategy_builder():
                 ]
 
             atr_disc = _stat(xray_long_rules, "ATR (%)", "Mediana Lucro", 0.75)
-            sl_auto = round(max(2.0, min(5.0, atr_disc * 3.2)), 1)
-            tp_auto = round(max(3.5, tp_disc * 1.3), 1)
-            ts_auto = round(max(1.2, sl_auto * 0.6), 1)
+            sl_auto = float(calib_best.get("sl") or round(max(2.0, min(5.0, atr_disc * 3.2)), 1))
+            tp_auto = float(calib_best.get("tp") or round(max(3.5, tp_disc * 1.3), 1))
+            ts_auto = float(calib_best.get("ts") or round(max(1.2, sl_auto * 0.6), 1))
+
+            if calib_top is not None and not calib_top.empty and calib_best:
+                st.markdown("##### 🏆 Auto-Calibração (Top 5 Combinações Testadas após Taxas + Slippage)")
+                st.success(
+                    f"🥇 **Melhor Combinação:** Faixa **{calib_best['band_label']}** · "
+                    f"`SL = {sl_auto}%` · `TP = {tp_auto}%` · `TS = {ts_auto}%` → "
+                    f"**{calib_best['net_pct']:+.2f}% líquido** (`{calib_best['trades']}` trades · "
+                    f"`{calib_best['win_rate']}%` Win Rate · Max DD `{calib_best['max_dd']}%`)"
+                )
+                st.dataframe(calib_top, use_container_width=True, hide_index=True)
 
             long_rules_export = _extract_rules(xray_long_rules)
             short_rules_export = _extract_rules(xray_short_rules)

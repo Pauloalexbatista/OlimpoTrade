@@ -243,6 +243,170 @@ def analyze_cycle_sl_tp_ts(df_vars: pd.DataFrame, cycles_df: pd.DataFrame) -> di
     }
 
 
+def auto_calibrate_xray_strategy(
+    df_vars: pd.DataFrame,
+    long_cycles: pd.DataFrame,
+    short_cycles: pd.DataFrame,
+    fee_roundtrip_pct: float = 0.30,
+    max_eval_candles: int = 8000,
+) -> tuple[pd.DataFrame, dict]:
+    """
+    Testa rapidamente combinações de Faixa (60%/70%/80%), SL, TP e TS sobre as Regras Fortes
+    descobertas, já descontando taxas+slippage, e devolve (tabela_top, melhor_config).
+    """
+    if df_vars.empty or (long_cycles.empty and short_cycles.empty):
+        return pd.DataFrame(), {}
+
+    lr = analyze_xray_rules(df_vars, long_cycles)
+    sr = analyze_xray_rules(df_vars, short_cycles)
+
+    def _strong_cols(rules_df):
+        if rules_df.empty:
+            return []
+        cols = rules_df[rules_df["Separação (Lift)"] >= 20.0]["Variável"].tolist()
+        if not cols:
+            cols = rules_df[rules_df["Separação (Lift)"] >= 10.0]["Variável"].tolist()[:3]
+        return cols
+
+    l_cols = _strong_cols(lr)
+    s_cols = _strong_cols(sr)
+    if not l_cols and not s_cols:
+        return pd.DataFrame(), {}
+
+    # Usar janela recente (até max_eval_candles) para calibração ultrarrápida
+    df_sub = df_vars.tail(max_eval_candles)
+    offset = len(df_vars) - len(df_sub)
+    closes = df_sub["close"].astype(float).to_numpy()
+    n = len(closes)
+    if n < 200:
+        return pd.DataFrame(), {}
+
+    l_idxs = [int(i) for i in long_cycles["idx_entry"].tolist() if 0 <= int(i) < len(df_vars)] if not long_cycles.empty else []
+    s_idxs = [int(i) for i in short_cycles["idx_entry"].tolist() if 0 <= int(i) < len(df_vars)] if not short_cycles.empty else []
+
+    fee = fee_roundtrip_pct / 100.0
+    results = []
+    best_cfg = {}
+
+    for band_label, q_lo, q_hi in [("60% [P20-P80]", 0.20, 0.80), ("70% [P15-P85]", 0.15, 0.85)]:
+        def _build_mask(cols, idxs):
+            if not cols or not idxs:
+                return np.zeros(n, dtype=bool)
+            sub_ent = df_vars.iloc[idxs]
+            hits = np.zeros(n, dtype=int)
+            valid_c = 0
+            for c in cols:
+                s_e = sub_ent[c].dropna()
+                if len(s_e) < 3:
+                    continue
+                lo, hi = np.quantile(s_e, [q_lo, q_hi])
+                arr = df_sub[c].to_numpy(dtype=float)
+                hits += ((arr >= lo) & (arr <= hi)).astype(int)
+                valid_c += 1
+            return (hits == valid_c) if valid_c > 0 else np.zeros(n, dtype=bool)
+
+        l_mask = _build_mask(l_cols, l_idxs)
+        s_mask = _build_mask(s_cols, s_idxs)
+
+        for sl, tp, ts in [(2.0, 4.0, 1.2), (2.5, 4.5, 1.5), (2.5, 6.0, 1.5), (3.0, 6.0, 1.8)]:
+            pos = 0  # 0=NONE, 1=LONG, -1=SHORT
+            ep = 0.0
+            best_p = 0.0
+            cap = 100.0
+            peak_cap = 100.0
+            max_dd = 0.0
+            wins = 0
+            trades = 0
+            cooldown_until = -1
+
+            for i in range(150, n):
+                px = closes[i]
+                if pos == 1:
+                    if px > best_p:
+                        best_p = px
+                    ret = (px - ep) / ep * 100.0
+                    dd_p = (px - best_p) / best_p * 100.0
+                    exit_ret = None
+                    if ret <= -sl:
+                        exit_ret = -sl
+                        cooldown_until = i + 3
+                    elif ret >= tp:
+                        exit_ret = tp
+                    elif ret > ts and dd_p <= -ts:
+                        exit_ret = ret
+                    if exit_ret is not None:
+                        cap *= (1.0 + exit_ret / 100.0 - fee)
+                        trades += 1
+                        if exit_ret - fee_roundtrip_pct > 0:
+                            wins += 1
+                        pos = 0
+                elif pos == -1:
+                    if px < best_p:
+                        best_p = px
+                    ret = (ep - px) / ep * 100.0
+                    dd_p = (best_p - px) / best_p * 100.0
+                    exit_ret = None
+                    if ret <= -sl:
+                        exit_ret = -sl
+                        cooldown_until = i + 3
+                    elif ret >= tp:
+                        exit_ret = tp
+                    elif ret > ts and dd_p <= -ts:
+                        exit_ret = ret
+                    if exit_ret is not None:
+                        cap *= (1.0 + exit_ret / 100.0 - fee)
+                        trades += 1
+                        if exit_ret - fee_roundtrip_pct > 0:
+                            wins += 1
+                        pos = 0
+
+                if cap > peak_cap:
+                    peak_cap = cap
+                dd_now = (cap - peak_cap) / peak_cap * 100.0
+                if dd_now < max_dd:
+                    max_dd = dd_now
+
+                if pos == 0 and i >= cooldown_until:
+                    if l_mask[i] and not s_mask[i]:
+                        pos, ep, best_p = 1, px, px
+                    elif s_mask[i] and not l_mask[i]:
+                        pos, ep, best_p = -1, px, px
+
+            if trades >= 5:
+                net_pct = round(cap - 100.0, 2)
+                wr = round(wins / trades * 100.0, 1)
+                results.append({
+                    "Faixa": band_label,
+                    "q_lo": q_lo,
+                    "q_hi": q_hi,
+                    "SL (%)": sl,
+                    "TP (%)": tp,
+                    "TS (%)": ts,
+                    "Trades": trades,
+                    "Win Rate (%)": wr,
+                    "Retorno Líq. (%)": net_pct,
+                    "Max DD (%)": round(max_dd, 2),
+                })
+
+    if not results:
+        return pd.DataFrame(), {}
+    df_top = pd.DataFrame(results).sort_values("Retorno Líq. (%)", ascending=False).reset_index(drop=True)
+    best_row = df_top.iloc[0].to_dict()
+    best_cfg = {
+        "band_label": best_row["Faixa"],
+        "q_lo": float(best_row["q_lo"]),
+        "q_hi": float(best_row["q_hi"]),
+        "sl": float(best_row["SL (%)"]),
+        "tp": float(best_row["TP (%)"]),
+        "ts": float(best_row["TS (%)"]),
+        "trades": int(best_row["Trades"]),
+        "win_rate": float(best_row["Win Rate (%)"]),
+        "net_pct": float(best_row["Retorno Líq. (%)"]),
+        "max_dd": float(best_row["Max DD (%)"]),
+    }
+    return df_top.drop(columns=["q_lo", "q_hi"]).head(5), best_cfg
+
+
 def analyze_xray_rules(df_vars: pd.DataFrame, cycles_df: pd.DataFrame) -> pd.DataFrame:
     """
     Compara a distribuição de cada variável nos pontos de entrada dos ciclos lucrativos
