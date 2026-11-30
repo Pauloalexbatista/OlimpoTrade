@@ -632,6 +632,10 @@ def _render_historical_study_and_strategy_builder():
                     "calib_best": calib_best,
                     "export_df": export_df,
                 }
+                # Limpar chaves do formulário Guardar para que pré-preencha sempre com a nova calibração
+                for _sk in list(st.session_state.keys()):
+                    if _sk.startswith("lab_save_"):
+                        st.session_state.pop(_sk, None)
                 if st.session_state.get("lab_show_legacy", False):
                     recalculate_math_df()
                     st.session_state["math_step"] = len(st.session_state.math_df)
