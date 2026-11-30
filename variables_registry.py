@@ -444,6 +444,7 @@ def render_variables_dashboard(compact=False):
 
         _arena_strategies = [
             'Default (Manual)',
+            '🔬 Radiografia Própria (Regras Descobertas)',
             '🦎 Camaleão ADX (3 Mercados — Lateral + Tendência)',
             '🎯 Reversão à Média (Bollinger + RSI)',
             '🤖 Claude — Pirâmide Fibonacci',

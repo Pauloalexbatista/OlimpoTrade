@@ -736,28 +736,35 @@ def _render_historical_study_and_strategy_builder():
             macd_lift = _stat(xray_long_rules, "MACD Hist (%)", "Separação (Lift)", 0.0)
             tp_disc = round(float(df_long_cyc["profit_pct"].median()), 2)
 
-            # Sugerir automaticamente o motor e ativar apenas filtros que NÃO são ruído (Lift >= 10)
+            # Por defeito cria uma estratégia NOVA e independente com as regras descobertas pela Radiografia
             engine_opts = [
+                "🔬 Radiografia Própria (Regras Descobertas)",
+                "🎯 Reversão à Média (Bollinger + RSI)",
                 "🦎 Camaleão ADX (3 Mercados — Lateral + Tendência)",
-                "🔄 Reversão à Média (Bollinger + RSI)",
-                "🐛 Lagarta (5 Linhas P2..P6)",
-                "🧠 Cérebro IA (Quantum Consensus)",
+                "Lagarta (Todas as Linhas)",
             ]
-            if (bb_lift >= 15.0 or rsi_lift >= 15.0) and adx_lift < 10.0 and sep_lift < 15.0:
-                rec_idx = 1
-                rec_reason = "BB Pos / RSI foram fortes e ADX deu ruído → recomendado Reversão à Média (Bollinger + RSI)."
-            elif adx_lift >= 10.0 and bb_lift >= 15.0:
-                rec_idx = 0
-                rec_reason = "Tendência (ADX) e Reversão (BB) ambas relevantes → recomendado Camaleão ADX."
-            elif sep_lift >= 15.0 and bb_lift < 15.0:
-                rec_idx = 2
-                rec_reason = "Separação das médias P2-P3 dominante → recomendado Lagarta (5 Linhas)."
-            else:
-                rec_idx = 0
-                rec_reason = "Comportamento misto → recomendado Camaleão ADX."
+            rec_idx = 0
+            rec_reason = "Cria uma estratégia NOVA usando diretamente as Regras Fortes e Úteis descobertas por esta Radiografia (sem alterar estratégias existentes)."
+
+            def _extract_rules(df_r):
+                if df_r is None or df_r.empty:
+                    return []
+                useful = df_r[df_r["Separação (Lift)"] >= 10.0]
+                return [
+                    {
+                        "var": str(r["Variável"]),
+                        "min": float(r["Faixa 80% (Mín)"]),
+                        "max": float(r["Faixa 80% (Máx)"]),
+                        "lift": float(r["Separação (Lift)"]),
+                    }
+                    for _, r in useful.iterrows()
+                ]
+
+            long_rules_export = _extract_rules(xray_long_rules)
+            short_rules_export = _extract_rules(xray_short_rules)
 
             auto_sqz = (strt_lift >= 10.0 or mola_lift >= 10.0)
-            auto_mom = (rec_idx == 2 and vel_lift >= 10.0)
+            auto_mom = False
             auto_macd = (macd_lift >= 10.0)
             auto_vol = (vol_lift >= 10.0 and vol_disc > 1.0)
             auto_p2p3 = round(sep_disc, 2) if sep_lift >= 10.0 else 0.0
@@ -801,6 +808,10 @@ def _render_historical_study_and_strategy_builder():
                         "period_label": meta["period_label"],
                         "min_gain_pct": min_g,
                         "strategy_type": s_type,
+                        "xray_rules": {
+                            "long": long_rules_export,
+                            "short": short_rules_export,
+                        },
                         "params": {
                             "tg_p2": p2_u,
                             "tg_p3": p3_u,

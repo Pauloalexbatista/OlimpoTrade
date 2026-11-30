@@ -793,6 +793,7 @@ with stage_lab:
                         st.session_state["symbol_val"] = _chosen_obj["symbol"]
                     if _chosen_obj.get("strategy_type"):
                         st.session_state["tg_strategy_type"] = _chosen_obj["strategy_type"]
+                    st.session_state["tg_xray_rules"] = _chosen_obj.get("xray_rules", {})
                     for _k, _v in _p.items():
                         if _k.startswith("tg_"):
                             st.session_state[_k] = _v
@@ -2482,7 +2483,7 @@ with tab_trader_game:
             # 2. Calcular o sinal bruto da estratégia ativa
             sig, conf, conds = _compute_bot_signal_raw(df, step)
             _cur_st = st.session_state.get("tg_strategy_type", "")
-            _is_mean_rev = ("Reversão à Média" in _cur_st) or ("Bollinger" in _cur_st) or ("Camaleão" in _cur_st)
+            _is_mean_rev = ("Reversão à Média" in _cur_st) or ("Bollinger" in _cur_st) or ("Camaleão" in _cur_st) or ("Radiografia Própria" in _cur_st)
 
             # 2.5 Filtro Universal Anti-Serrilha (Separação Mínima P2–P3 %) para qualquer estratégia
             _min_p2_p3 = float(st.session_state.get('tg_min_p2_p3_pct', 0.0) or 0.0)
@@ -2552,6 +2553,60 @@ with tab_trader_game:
             """Calcula sinal do bot bruto: LONG / SHORT / HOLD com confianca 0-100%."""
             if step < 10:
                 return "HOLD", 0.0, {}
+
+            # ─── ESTRATÉGIA PRÓPRIA DA RADIOGRAFIA (REGRAS DESCOBERTAS) ──────────────
+            if "Radiografia Própria" in st.session_state.get("tg_strategy_type", ""):
+                _xr = st.session_state.get("tg_xray_rules") or {}
+                _l_rules = _xr.get("long") or []
+                _s_rules = _xr.get("short") or []
+                _px = float(df["close"].iloc[step])
+                _p2_c = f"sma_{int(st.session_state.get('tg_p2', 5))}"
+                _p3_c = f"sma_{int(st.session_state.get('tg_p3', 13))}"
+                _p6_c = f"sma_{int(st.session_state.get('tg_p6', 144))}"
+                _p2v = float(df[_p2_c].iloc[step]) if _p2_c in df.columns else float(df.get("sma_5", df["close"]).iloc[step])
+                _p3v = float(df[_p3_c].iloc[step]) if _p3_c in df.columns else float(df.get("sma_13", df["close"]).iloc[step])
+                _p6v = float(df[_p6_c].iloc[step]) if _p6_c in df.columns else float(df.get("sma_144", df["close"]).iloc[step])
+                _p2_prev = float(df[_p2_c].iloc[step - 1]) if _p2_c in df.columns else float(df.get("sma_5", df["close"]).iloc[step - 1])
+                _vel_pct = ((_p2v - _p2_prev) / _p2_prev * 100.0) if _p2_prev > 0 else 0.0
+                _p2_prev2 = float(df[_p2_c].iloc[step - 2]) if step >= 2 and _p2_c in df.columns else _p2_prev
+                _vel_prev = ((_p2_prev - _p2_prev2) / _p2_prev2 * 100.0) if _p2_prev2 > 0 else 0.0
+                _snap = {
+                    "RSI (14)": float(df["rsi_14"].iloc[step]) if "rsi_14" in df.columns else 50.0,
+                    "BB Pos (%)": float(df["bb_dist"].iloc[step]) if "bb_dist" in df.columns else 50.0,
+                    "ADX (14)": float(df["adx_14"].iloc[step]) if "adx_14" in df.columns else 20.0,
+                    "MACD Hist (%)": (float(df["macd_hist"].iloc[step]) / _px * 100.0) if ("macd_hist" in df.columns and _px > 0) else 0.0,
+                    "Sep P2-P3 (%)": (abs(_p2v - _p3v) / _p3v * 100.0) if _p3v > 0 else 0.0,
+                    "Disp. P2-P6 (%)": ((_p2v - _p6v) / _p6v * 100.0) if _p6v > 0 else 0.0,
+                    "Stretching (%)": float(df["sma_std"].iloc[step]) if "sma_std" in df.columns else 0.0,
+                    "Compressão Mola (%)": float(df["mola_pct"].iloc[step]) if "mola_pct" in df.columns else 0.0,
+                    "Velocidade (%)": _vel_pct,
+                    "Aceleração": _vel_pct - _vel_prev,
+                    "ATR (%)": (float(df["atr_14"].iloc[step]) / _px * 100.0) if ("atr_14" in df.columns and _px > 0) else 0.0,
+                    "Vol Ratio (x)": (1.0 + float(df["volume_pct_diff"].iloc[step]) / 100.0) if "volume_pct_diff" in df.columns else 1.0,
+                }
+
+                def _score_rules(rules_list):
+                    if not rules_list:
+                        return 0.0, {}
+                    hits = 0
+                    det = {}
+                    for r in rules_list:
+                        vname = r.get("var", "")
+                        val = _snap.get(vname)
+                        if val is not None:
+                            ok = (float(r["min"]) <= val <= float(r["max"]))
+                            if ok:
+                                hits += 1
+                            det[vname] = f"{val:.2f} ({'OK' if ok else 'fora'})"
+                    return (hits / len(rules_list)) * 100.0, det
+
+                l_score, l_det = _score_rules(_l_rules)
+                s_score, s_det = _score_rules(_s_rules)
+                if l_score >= 75.0 and l_score > s_score:
+                    return "LONG", round(l_score, 1), {"Motor": "Radiografia Própria", "Match LONG": f"{l_score:.0f}%", **l_det}
+                if s_score >= 75.0 and s_score > l_score:
+                    return "SHORT", round(s_score, 1), {"Motor": "Radiografia Própria", "Match SHORT": f"{s_score:.0f}%", **s_det}
+                return "HOLD", round(max(l_score, s_score), 1), {"Motor": "Radiografia Própria", "Match LONG": f"{l_score:.0f}%", "Match SHORT": f"{s_score:.0f}%"}
 
             # ─── ESTRATÉGIA CLAUDE v4 — PIRÂMIDE FIBONACCI (FLAT EXIT) ───────────────
             # v4: quando pirâmide parte → VAI PARA FLAT (não reverte imediatamente)
