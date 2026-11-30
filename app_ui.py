@@ -791,11 +791,18 @@ with stage_lab:
                 for _k, _v in _p.items():
                     if _k.startswith("tg_"):
                         st.session_state[_k] = _v
+                # Limpar chaves de widgets do Centro de Comando para que releiam os novos tg_*
+                for _wk in list(st.session_state.keys()):
+                    if _wk.startswith(("tg_num_", "tg_toggle_", "tg_chk_")):
+                        st.session_state.pop(_wk, None)
                 st.session_state["ui_active_lab_strategy_name"] = _sel
                 st.session_state["ui_lab_applied_toast"] = _sel
                 # Forçar recarga dos dados reais da moeda da estratégia no Simulador
                 for _reset_k in ("tg_data", "tg_last_calculated_smas", "tg_auto_played_done"):
                     st.session_state.pop(_reset_k, None)
+                st.session_state["tg_force_fresh_game"] = True
+                st.session_state["tg_game_finished"] = False
+                st.session_state["tg_active"] = False
                 st.session_state["tg_trades"] = []
                 st.session_state["tg_position"] = "NONE"
                 st.session_state["tg_step"] = 50
@@ -1910,7 +1917,7 @@ with tab_trader_game:
         if "tg_game_finished" not in st.session_state: st.session_state.tg_game_finished = False
         if "tg_strategy_type" not in st.session_state: st.session_state.tg_strategy_type = "Default"
         # Carregar ultimo jogo persistido caso o estado ativo seja None e existam dados salvos
-        if "tg_data" not in st.session_state or st.session_state.tg_data is None:
+        if ("tg_data" not in st.session_state or st.session_state.tg_data is None) and not st.session_state.get("tg_force_fresh_game", False):
             if os.path.exists("last_game_data.csv") and os.path.exists("last_game_state.json"):
                 try:
                     st.session_state.tg_data = pd.read_csv("last_game_data.csv", index_col=0, parse_dates=True)
@@ -2293,8 +2300,13 @@ with tab_trader_game:
             df = None
             if symbol_raw != '\U0001f9ea Cen\u00e1rio Did\u00e1tico (Fict\u00edcio)':
                 try:
-                    collector = DataCollector({'EXCHANGE_NAME': 'binance', 'SYMBOL': symbol_raw, 'TIMEFRAME': '1h'})
-                    df_all = collector.get_ohlcv(limit=1500)
+                    from lab_strategies_store import LAB_MARKET_DB_PATH
+                    from market_database import MarketDatabase
+                    _need_n = max(steps + 100, 1500)
+                    df_all = MarketDatabase(db_path=LAB_MARKET_DB_PATH).get_data(symbol_raw, '1h', limit=_need_n)
+                    if df_all is None or len(df_all) < steps:
+                        collector = DataCollector({'EXCHANGE_NAME': 'binance', 'SYMBOL': symbol_raw, 'TIMEFRAME': '1h'})
+                        df_all = collector.get_ohlcv(limit=_need_n)
                     if df_all is not None and len(df_all) >= steps:
                         max_start = len(df_all) - steps
                         start_idx = np.random.randint(0, max_start + 1)
@@ -2303,7 +2315,7 @@ with tab_trader_game:
                         if not all(col in df.columns for col in required_cols):
                             df = None
                     else:
-                        st.sidebar.warning("Dados hist\u00f3ricos insuficientes na base de dados. Usando cen\u00e1rio fict\u00edcio.")
+                        st.sidebar.warning(f"Dados insuficientes para {symbol_raw} ({len(df_all) if df_all is not None else 0}/{steps} velas). Usando cenário fictício.")
                 except Exception as e:
                     st.sidebar.warning(f"Erro ao carregar dados do par real ({e}). Usando cen\u00e1rio fict\u00edcio.")
             
