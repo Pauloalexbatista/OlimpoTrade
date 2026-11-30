@@ -746,16 +746,26 @@ def _render_historical_study_and_strategy_builder():
             def _extract_rules(df_r):
                 if df_r is None or df_r.empty:
                     return []
-                useful = df_r[df_r["Separação (Lift)"] >= 10.0]
+                # Usar apenas Regras Fortes (Lift >= 20) com faixa 60% [P20, P80] para alta precisão
+                strong = df_r[df_r["Separação (Lift)"] >= 20.0]
+                if strong.empty:
+                    strong = df_r[df_r["Separação (Lift)"] >= 10.0].head(3)
+                min_col = "Faixa 60% (Mín)" if "Faixa 60% (Mín)" in strong.columns else "Faixa 80% (Mín)"
+                max_col = "Faixa 60% (Máx)" if "Faixa 60% (Máx)" in strong.columns else "Faixa 80% (Máx)"
                 return [
                     {
                         "var": str(r["Variável"]),
-                        "min": float(r["Faixa 80% (Mín)"]),
-                        "max": float(r["Faixa 80% (Máx)"]),
+                        "min": float(r[min_col]),
+                        "max": float(r[max_col]),
                         "lift": float(r["Separação (Lift)"]),
                     }
-                    for _, r in useful.iterrows()
+                    for _, r in strong.iterrows()
                 ]
+
+            atr_disc = _stat(xray_long_rules, "ATR (%)", "Mediana Lucro", 0.75)
+            sl_auto = round(max(2.0, min(5.0, atr_disc * 3.2)), 1)
+            tp_auto = round(max(3.5, tp_disc * 1.3), 1)
+            ts_auto = round(max(1.2, sl_auto * 0.6), 1)
 
             long_rules_export = _extract_rules(xray_long_rules)
             short_rules_export = _extract_rules(xray_short_rules)
@@ -778,15 +788,15 @@ def _render_historical_study_and_strategy_builder():
                     key="lab_save_strat_type",
                 )
                 c_s1, c_s2, c_s3, c_s4 = st.columns(4)
-                sl_save = c_s1.number_input("SL Base (%):", min_value=0.0, max_value=20.0, value=1.2, step=0.1, key="lab_save_sl")
-                tp_save = c_s2.number_input("TP Sugerido (%):", min_value=0.0, max_value=50.0, value=max(1.0, tp_disc), step=0.5, key="lab_save_tp")
-                ts_save = c_s3.number_input("TS Base (%):", min_value=0.0, max_value=20.0, value=1.0, step=0.1, key="lab_save_ts")
+                sl_save = c_s1.number_input("SL Base (%):", min_value=0.0, max_value=20.0, value=sl_auto, step=0.1, key="lab_save_sl")
+                tp_save = c_s2.number_input("TP Sugerido (%):", min_value=0.0, max_value=50.0, value=tp_auto, step=0.5, key="lab_save_tp")
+                ts_save = c_s3.number_input("TS Base (%):", min_value=0.0, max_value=20.0, value=ts_auto, step=0.1, key="lab_save_ts")
                 conf_save = c_s4.number_input("Confiança (%):", min_value=10.0, max_value=100.0, value=100.0, step=5.0, key="lab_save_conf")
 
                 c_p1, c_p2, c_p3, c_p4, c_p5 = st.columns(5)
                 disp_save = c_p1.number_input("Disp. SMAs (%):", min_value=0.0, max_value=20.0, value=(round(strt_disc, 2) if auto_sqz else 0.0), step=0.1, key="lab_save_disp")
                 p2p3_save = c_p2.number_input("P2-P3 (%):", min_value=0.0, max_value=10.0, value=auto_p2p3, step=0.05, key="lab_save_p2p3")
-                pausa_save = c_p3.number_input("Pausa SL (velas):", min_value=0, max_value=50, value=0, step=1, key="lab_save_pausa")
+                pausa_save = c_p3.number_input("Pausa SL (velas):", min_value=0, max_value=50, value=3, step=1, key="lab_save_pausa")
                 adx_save = c_p4.number_input("ADX Limiar:", min_value=5.0, max_value=60.0, value=round(adx_disc, 1), step=1.0, key="lab_save_adx")
                 vol_pct_save = c_p5.number_input("Volume Min (%):", min_value=0.0, max_value=500.0, value=auto_vol_pct, step=10.0, key="lab_save_vol_pct")
 

@@ -217,7 +217,7 @@ def analyze_xray_rules(df_vars: pd.DataFrame, cycles_df: pd.DataFrame) -> pd.Dat
         if len(s_ent) < 3 or len(s_all) < 20:
             continue
 
-        p10, p50, p90 = np.percentile(s_ent, [10, 50, 90])
+        p10, p20, p50, p80, p90 = np.percentile(s_ent, [10, 20, 50, 80, 90])
         mkt_p50 = float(np.median(s_all))
 
         # % das entradas na faixa [p10, p90] (~80%) vs % do mercado nessa mesma faixa
@@ -238,6 +238,8 @@ def analyze_xray_rules(df_vars: pd.DataFrame, cycles_df: pd.DataFrame) -> pd.Dat
             "Mediana Mercado": round(mkt_p50, 3),
             "Faixa 80% (Mín)": round(float(p10), 3),
             "Faixa 80% (Máx)": round(float(p90), 3),
+            "Faixa 60% (Mín)": round(float(p20), 3),
+            "Faixa 60% (Máx)": round(float(p80), 3),
             "% nos Lucros": round(ent_in_band, 1),
             "% no Mercado": round(mkt_in_band, 1),
             "Separação (Lift)": round(lift, 1),

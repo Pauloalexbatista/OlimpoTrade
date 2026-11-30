@@ -2634,9 +2634,13 @@ with tab_trader_game:
 
                 l_score, l_det = _score_rules(_l_rules)
                 s_score, s_det = _score_rules(_s_rules)
-                if l_score >= 75.0 and l_score > s_score:
+                _cur_pos_xr = st.session_state.get("tg_position", "NONE")
+                if _cur_pos_xr != "NONE":
+                    # Deixar SL / TP / TS gerir a saída sem cortar o trade cedo por sinal contrário
+                    return "HOLD", 0.0, {"Motor": "Radiografia Própria", "Estado": f"Em {_cur_pos_xr} (gestão SL/TP/TS)"}
+                if l_score >= 100.0 and l_score > s_score:
                     return "LONG", round(l_score, 1), {"Motor": "Radiografia Própria", "Match LONG": f"{l_score:.0f}%", **l_det}
-                if s_score >= 75.0 and s_score > l_score:
+                if s_score >= 100.0 and s_score > l_score:
                     return "SHORT", round(s_score, 1), {"Motor": "Radiografia Própria", "Match SHORT": f"{s_score:.0f}%", **s_det}
                 return "HOLD", round(max(l_score, s_score), 1), {"Motor": "Radiografia Própria", "Match LONG": f"{l_score:.0f}%", "Match SHORT": f"{s_score:.0f}%"}
 
