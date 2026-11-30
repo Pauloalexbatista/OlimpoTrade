@@ -533,23 +533,19 @@ def _render_historical_study_and_strategy_builder():
         st.warning("⚠️ 4–10 anos em `15m` gera centenas de milhares de velas. Para ciclos longos recomenda-se `1h`, `4h` ou `1d`.")
 
     with st.expander("⚙️ Configurações da Radiografia (Critério de Ciclo & Régua de Médias)", expanded=False):
-        cfg1, cfg2, cfg3 = st.columns(3)
-        with cfg1:
-            min_gain_pct = st.number_input(
-                "Lucro Mínimo do Ciclo (%):",
-                min_value=0.3, max_value=25.0,
-                value=float(st.session_state.get("math_min_gain_pct", 1.0)),
-                step=0.1,
-                key="lab_cfg_min_gain",
-                help="Oscilação mínima entre um vale e um pico para contar como ciclo lucrativo.",
-            )
-        with cfg2:
-            lp2 = st.number_input("Régua P2:", min_value=2, max_value=50, value=int(st.session_state.get("tg_p2", 5)), key="lab_cfg_p2")
-            lp3 = st.number_input("Régua P3:", min_value=3, max_value=100, value=int(st.session_state.get("tg_p3", 13)), key="lab_cfg_p3")
-            lp4 = st.number_input("Régua P4:", min_value=5, max_value=150, value=int(st.session_state.get("tg_p4", 21)), key="lab_cfg_p4")
-        with cfg3:
-            lp5 = st.number_input("Régua P5:", min_value=10, max_value=250, value=int(st.session_state.get("tg_p5", 55)), key="lab_cfg_p5")
-            lp6 = st.number_input("Régua P6:", min_value=20, max_value=400, value=int(st.session_state.get("tg_p6", 144)), key="lab_cfg_p6")
+        c1, c2, c3, c4, c5, c6 = st.columns(6)
+        min_gain_pct = c1.number_input(
+            "Lucro Mín. (%)",
+            min_value=0.3, max_value=25.0,
+            value=float(st.session_state.get("math_min_gain_pct", 1.0)),
+            step=0.1,
+            key="lab_cfg_min_gain",
+        )
+        c2.number_input("P2", min_value=2, max_value=50, value=int(st.session_state.get("tg_p2", 5)), key="lab_cfg_p2")
+        c3.number_input("P3", min_value=3, max_value=100, value=int(st.session_state.get("tg_p3", 13)), key="lab_cfg_p3")
+        c4.number_input("P4", min_value=5, max_value=150, value=int(st.session_state.get("tg_p4", 21)), key="lab_cfg_p4")
+        c5.number_input("P5", min_value=10, max_value=250, value=int(st.session_state.get("tg_p5", 55)), key="lab_cfg_p5")
+        c6.number_input("P6", min_value=20, max_value=400, value=int(st.session_state.get("tg_p6", 144)), key="lab_cfg_p6")
 
         st.session_state["math_min_gain_pct"] = float(min_gain_pct)
 
@@ -708,16 +704,25 @@ def _render_historical_study_and_strategy_builder():
                     ],
                     key="lab_save_strat_type",
                 )
-                c_s1, c_s2, c_s3 = st.columns(3)
-                sl_save = c_s1.number_input("SL Base (%):", min_value=0.2, max_value=20.0, value=1.2, step=0.1, key="lab_save_sl")
-                tp_save = c_s2.number_input("TP Sugerido (%):", min_value=0.5, max_value=50.0, value=max(1.0, tp_disc), step=0.5, key="lab_save_tp")
-                ts_save = c_s3.number_input("TS Base (%):", min_value=0.2, max_value=20.0, value=1.0, step=0.1, key="lab_save_ts")
+                c_s1, c_s2, c_s3, c_s4 = st.columns(4)
+                sl_save = c_s1.number_input("SL Base (%):", min_value=0.0, max_value=20.0, value=1.2, step=0.1, key="lab_save_sl")
+                tp_save = c_s2.number_input("TP Sugerido (%):", min_value=0.0, max_value=50.0, value=max(1.0, tp_disc), step=0.5, key="lab_save_tp")
+                ts_save = c_s3.number_input("TS Base (%):", min_value=0.0, max_value=20.0, value=1.0, step=0.1, key="lab_save_ts")
+                conf_save = c_s4.number_input("Confiança (%):", min_value=10.0, max_value=100.0, value=100.0, step=5.0, key="lab_save_conf")
 
-                c_f1, c_f2, c_f3, c_f4 = st.columns(4)
-                f_sqz = c_f1.checkbox("Filtro Squeeze", value=(strt_disc < 1.2), key="lab_save_sqz")
-                f_mom = c_f2.checkbox("Filtro Momentum", value=True, key="lab_save_mom")
-                f_macd = c_f3.checkbox("Filtro MACD", value=(macd_disc > 0), key="lab_save_macd")
-                f_vol = c_f4.checkbox("Filtro Volume", value=(vol_disc >= 1.2), key="lab_save_vol")
+                c_p1, c_p2, c_p3, c_p4, c_p5 = st.columns(5)
+                disp_save = c_p1.number_input("Disp. SMAs (%):", min_value=0.0, max_value=20.0, value=0.0, step=0.1, key="lab_save_disp")
+                p2p3_save = c_p2.number_input("P2-P3 (%):", min_value=0.0, max_value=10.0, value=round(sep_disc, 2), step=0.05, key="lab_save_p2p3")
+                pausa_save = c_p3.number_input("Pausa SL (velas):", min_value=0, max_value=50, value=0, step=1, key="lab_save_pausa")
+                adx_save = c_p4.number_input("ADX Limiar:", min_value=5.0, max_value=60.0, value=round(adx_disc, 1), step=1.0, key="lab_save_adx")
+                vol_pct_save = c_p5.number_input("Volume Min (%):", min_value=0.0, max_value=500.0, value=round(max(0.0, (vol_disc - 1.0) * 100.0), 1), step=10.0, key="lab_save_vol_pct")
+
+                c_f1, c_f2, c_f3, c_f4, c_f5 = st.columns(5)
+                f_1mov = c_f1.checkbox("1 Mov/Vela", value=True, key="lab_save_1mov")
+                f_sqz = c_f2.checkbox("Filtro Squeeze", value=(strt_disc < 1.2), key="lab_save_sqz")
+                f_mom = c_f3.checkbox("Filtro Momentum", value=True, key="lab_save_mom")
+                f_macd = c_f4.checkbox("Filtro MACD", value=(macd_disc > 0), key="lab_save_macd")
+                f_vol = c_f5.checkbox("Filtro Volume", value=(vol_disc >= 1.2), key="lab_save_vol")
 
                 if st.button("💾 Guardar Estratégia Base (Valores Imutáveis)", type="primary", key="lab_btn_save_strat"):
                     entry = {
@@ -734,16 +739,22 @@ def _render_historical_study_and_strategy_builder():
                             "tg_p5": p5_u,
                             "tg_p6": p6_u,
                             "tg_sl_pct": float(sl_save),
+                            "tg_sl_pct_active": float(sl_save) > 0,
                             "tg_tp_pct": float(tp_save),
+                            "tg_tp_pct_active": float(tp_save) > 0,
                             "tg_ts_pct": float(ts_save),
-                            "tg_min_p2_p3_pct": round(sep_disc, 2),
-                            "tg_lagarta_min_disp": round(strt_disc, 2),
+                            "tg_ts_pct_active": float(ts_save) > 0,
+                            "tg_min_confidence_pct": float(conf_save),
+                            "tg_lagarta_min_disp": float(disp_save),
+                            "tg_min_p2_p3_pct": float(p2p3_save),
+                            "tg_sl_cooldown_candles": int(pausa_save),
+                            "tg_only_one_move_per_candle": bool(f_1mov),
                             "tg_filter_squeeze_active": bool(f_sqz),
                             "tg_filter_momentum_active": bool(f_mom),
                             "tg_filter_macd_active": bool(f_macd),
                             "tg_filter_volume_active": bool(f_vol),
-                            "tg_volume_threshold_pct": round(max(0.0, (vol_disc - 1.0) * 100.0), 1),
-                            "adx_threshold": round(adx_disc, 1),
+                            "tg_volume_threshold_pct": float(vol_pct_save),
+                            "adx_threshold": float(adx_save),
                         },
                         "stats_summary": {
                             "long_cycles": len(df_long_cyc),
@@ -789,6 +800,8 @@ def render():
 """)
 
     _render_historical_study_and_strategy_builder()
+    if not st.toggle("🗄️ Mostrar Simulação Passo-a-Passo & Auto-Miner Antigo (Legado)", value=False, key="lab_show_legacy"):
+        return
     
     # 1. Setup Session States
     if 'math_prices' not in st.session_state:
