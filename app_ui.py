@@ -2602,17 +2602,29 @@ with tab_trader_game:
                 _vel_pct = ((_p2v - _p2_prev) / _p2_prev * 100.0) if _p2_prev > 0 else 0.0
                 _p2_prev2 = float(df[_p2_c].iloc[step - 2]) if step >= 2 and _p2_c in df.columns else _p2_prev
                 _vel_prev = ((_p2_prev - _p2_prev2) / _p2_prev2 * 100.0) if _p2_prev2 > 0 else 0.0
+                _sma50_v = float(df["close"].iloc[max(0, step - 49) : step + 1].mean())
+                _sma200_v = float(df["close"].iloc[max(0, step - 199) : step + 1].mean())
+                _ema9_v = float(df["close"].iloc[max(0, step - 30) : step + 1].ewm(span=9, adjust=False).mean().iloc[-1])
+                _ema21_v = float(df["close"].iloc[max(0, step - 60) : step + 1].ewm(span=21, adjust=False).mean().iloc[-1])
+                _op_v = float(df["open"].iloc[step]) if "open" in df.columns else _px
+                _lo24_v = float(df["low"].iloc[max(0, step - 23) : step + 1].min()) if "low" in df.columns else float(df["close"].iloc[max(0, step - 23) : step + 1].min())
+                _hi24_v = float(df["high"].iloc[max(0, step - 23) : step + 1].max()) if "high" in df.columns else float(df["close"].iloc[max(0, step - 23) : step + 1].max())
                 _snap = {
                     "RSI (14)": float(df["rsi_14"].iloc[step]) if "rsi_14" in df.columns else 50.0,
                     "BB Pos (%)": float(df["bb_dist"].iloc[step]) if "bb_dist" in df.columns else 50.0,
+                    "Range 24v (%)": ((_px - _lo24_v) / (_hi24_v - _lo24_v + 1e-9)) * 100.0,
                     "ADX (14)": float(df["adx_14"].iloc[step]) if "adx_14" in df.columns else 20.0,
                     "MACD Hist (%)": (float(df["macd_hist"].iloc[step]) / _px * 100.0) if ("macd_hist" in df.columns and _px > 0) else 0.0,
                     "Sep P2-P3 (%)": (abs(_p2v - _p3v) / _p3v * 100.0) if _p3v > 0 else 0.0,
                     "Disp. P2-P6 (%)": ((_p2v - _p6v) / _p6v * 100.0) if _p6v > 0 else 0.0,
+                    "Dist. SMA50 (%)": ((_px - _sma50_v) / (_sma50_v + 1e-9)) * 100.0,
+                    "Dist. SMA200 (%)": ((_px - _sma200_v) / (_sma200_v + 1e-9)) * 100.0,
+                    "EMA9 vs EMA21 (%)": ((_ema9_v - _ema21_v) / (_ema21_v + 1e-9)) * 100.0,
                     "Stretching (%)": float(df["sma_std"].iloc[step]) if "sma_std" in df.columns else 0.0,
                     "Compressão Mola (%)": float(df["mola_pct"].iloc[step]) if "mola_pct" in df.columns else 0.0,
                     "Velocidade (%)": _vel_pct,
                     "Aceleração": _vel_pct - _vel_prev,
+                    "Corpo Vela (%)": ((_px - _op_v) / (_op_v + 1e-9)) * 100.0,
                     "ATR (%)": (float(df["atr_14"].iloc[step]) / _px * 100.0) if ("atr_14" in df.columns and _px > 0) else 0.0,
                     "Vol Ratio (x)": (1.0 + float(df["volume_pct_diff"].iloc[step]) / 100.0) if "volume_pct_diff" in df.columns else 1.0,
                 }

@@ -477,6 +477,8 @@ def _render_historical_study_and_strategy_builder():
         save_lab_strategy,
     )
     from xray_engine import (
+        VAR_COLUMNS,
+        analyze_cycle_sl_tp_ts,
         analyze_xray_rules,
         compute_all_variables,
         detect_profitable_cycles,
@@ -586,12 +588,45 @@ def _render_historical_study_and_strategy_builder():
                 df_vars = compute_all_variables(df_hist, p2=p2_u, p3=p3_u, p4=p4_u, p5=p5_u, p6=p6_u)
                 xray_long_rules = analyze_xray_rules(df_vars, df_long_cyc)
                 xray_short_rules = analyze_xray_rules(df_vars, df_short_cyc)
+                risk_long = analyze_cycle_sl_tp_ts(df_vars, df_long_cyc)
+                risk_short = analyze_cycle_sl_tp_ts(df_vars, df_short_cyc)
+
+                def _build_cycles_export(cyc_df, side_lbl):
+                    if cyc_df.empty:
+                        return pd.DataFrame()
+                    rows_e = []
+                    for _, r in cyc_df.iterrows():
+                        i_ent = int(r["idx_entry"])
+                        d_row = {
+                            "Tipo": side_lbl,
+                            "Entrada": r["time_entry"],
+                            "Saída": r["time_exit"],
+                            "Preço Entrada": r["price_entry"],
+                            "Preço Saída": r["price_exit"],
+                            "Lucro (%)": r["profit_pct"],
+                            "Duração (velas)": r["candles"],
+                        }
+                        if 0 <= i_ent < len(df_vars):
+                            for vc in VAR_COLUMNS:
+                                if vc in df_vars.columns:
+                                    val_v = df_vars[vc].iloc[i_ent]
+                                    d_row[vc] = round(float(val_v), 4) if pd.notna(val_v) else None
+                        rows_e.append(d_row)
+                    return pd.DataFrame(rows_e)
+
+                export_df = pd.concat(
+                    [_build_cycles_export(df_long_cyc, "LONG"), _build_cycles_export(df_short_cyc, "SHORT")],
+                    ignore_index=True,
+                )
                 st.session_state["math_xray_cache"] = {
                     "key": (study_symbol, study_tf, period_label, min_g, p2_u, p3_u, p4_u, p5_u, p6_u),
                     "df_long_cyc": df_long_cyc,
                     "df_short_cyc": df_short_cyc,
                     "xray_long_rules": xray_long_rules,
                     "xray_short_rules": xray_short_rules,
+                    "risk_long": risk_long,
+                    "risk_short": risk_short,
+                    "export_df": export_df,
                 }
                 if st.session_state.get("lab_show_legacy", False):
                     recalculate_math_df()
@@ -630,6 +665,9 @@ def _render_historical_study_and_strategy_builder():
         df_short_cyc = cache["df_short_cyc"]
         xray_long_rules = cache["xray_long_rules"]
         xray_short_rules = cache["xray_short_rules"]
+        risk_long = cache.get("risk_long") or {}
+        risk_short = cache.get("risk_short") or {}
+        export_df = cache.get("export_df")
 
         st.success(
             f"✅ **{meta['symbol']} ({meta['timeframe']})** · Período: **{meta['period_label']}** · "
@@ -684,13 +722,15 @@ def _render_historical_study_and_strategy_builder():
             if df_long_cyc.empty:
                 st.info(f"Nenhum ciclo LONG ≥ {min_g:.1f}% encontrado neste período.")
             else:
-                k1, k2, k3, k4 = st.columns(4)
+                k1, k2, k3, k4, k5, k6 = st.columns(6)
                 k1.metric("Ciclos LONG", len(df_long_cyc))
                 k2.metric("Lucro Médio", f"+{df_long_cyc['profit_pct'].mean():.2f}%")
-                k3.metric("Duração Média", f"{df_long_cyc['candles'].mean():.0f} velas")
-                k4.metric("TP Sugerido (Mediana)", f"+{df_long_cyc['profit_pct'].median():.2f}%")
+                k3.metric("Duração (Med/P80)", f"{risk_long.get('dur_med', 0)} / {risk_long.get('dur_p80', 0)}v")
+                k4.metric("SL Sugerido", f"{risk_long.get('sl_sug', 2.5):.2f}%")
+                k5.metric("TP Sugerido", f"+{risk_long.get('tp_sug', 4.0):.2f}%")
+                k6.metric("TS / R:R", f"{risk_long.get('ts_sug', 1.5):.2f}% | {risk_long.get('rr_ratio', 1.5)}x")
                 if not xray_long_rules.empty:
-                    st.markdown("**🧬 Comportamento das Variáveis nas Entradas LONG (80% vs Mercado Normal):**")
+                    st.markdown("**🧬 Todas as 17 Variáveis nos Ciclos LONG (Faixas 60% e 80% vs Mercado Normal):**")
                     st.dataframe(xray_long_rules, use_container_width=True, hide_index=True)
                 with st.expander("📋 Ver lista de ciclos LONG detetados", expanded=False):
                     st.dataframe(df_long_cyc[["time_entry", "price_entry", "time_exit", "price_exit", "profit_pct", "candles"]], use_container_width=True, hide_index=True)
@@ -699,16 +739,27 @@ def _render_historical_study_and_strategy_builder():
             if df_short_cyc.empty:
                 st.info(f"Nenhum ciclo SHORT ≥ {min_g:.1f}% encontrado neste período.")
             else:
-                k1, k2, k3, k4 = st.columns(4)
+                k1, k2, k3, k4, k5, k6 = st.columns(6)
                 k1.metric("Ciclos SHORT", len(df_short_cyc))
                 k2.metric("Queda Média", f"{df_short_cyc['profit_pct'].mean():.2f}%")
-                k3.metric("Duração Média", f"{df_short_cyc['candles'].mean():.0f} velas")
-                k4.metric("Queda Mediana", f"{df_short_cyc['profit_pct'].median():.2f}%")
+                k3.metric("Duração (Med/P80)", f"{risk_short.get('dur_med', 0)} / {risk_short.get('dur_p80', 0)}v")
+                k4.metric("SL Sugerido", f"{risk_short.get('sl_sug', 2.5):.2f}%")
+                k5.metric("TP Sugerido", f"+{risk_short.get('tp_sug', 4.0):.2f}%")
+                k6.metric("TS / R:R", f"{risk_short.get('ts_sug', 1.5):.2f}% | {risk_short.get('rr_ratio', 1.5)}x")
                 if not xray_short_rules.empty:
-                    st.markdown("**🧬 Comportamento das Variáveis nas Entradas SHORT / Saídas (80% vs Mercado Normal):**")
+                    st.markdown("**🧬 Todas as 17 Variáveis nos Ciclos SHORT / Saídas (Faixas 60% e 80% vs Mercado Normal):**")
                     st.dataframe(xray_short_rules, use_container_width=True, hide_index=True)
                 with st.expander("📋 Ver lista de ciclos SHORT detetados", expanded=False):
                     st.dataframe(df_short_cyc[["time_entry", "price_entry", "time_exit", "price_exit", "profit_pct", "candles"]], use_container_width=True, hide_index=True)
+
+        if export_df is not None and not export_df.empty:
+            st.download_button(
+                label=f"📥 Exportar Todos os {len(export_df)} Ciclos + 17 Variáveis (CSV)",
+                data=export_df.to_csv(index=False).encode("utf-8"),
+                file_name=f"radiografia_{meta['symbol'].replace('/', '')}_{meta['timeframe']}.csv",
+                mime="text/csv",
+                key="lab_export_xray_csv",
+            )
 
         # Guardar Estratégia Base com os valores descobertos pela Radiografia
         if not df_long_cyc.empty:

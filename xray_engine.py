@@ -174,23 +174,73 @@ def compute_all_variables(
     except Exception:
         out["ADX (14)"] = 20.0
 
+    # 5 novas variáveis estruturais e de price-action
+    sma50 = close.rolling(50).mean()
+    sma200 = close.rolling(200).mean()
+    ema9 = close.ewm(span=9, adjust=False).mean()
+    ema21 = close.ewm(span=21, adjust=False).mean()
+    out["Dist. SMA50 (%)"] = ((close - sma50) / (sma50 + 1e-9)) * 100.0
+    out["Dist. SMA200 (%)"] = ((close - sma200) / (sma200 + 1e-9)) * 100.0
+    out["EMA9 vs EMA21 (%)"] = ((ema9 - ema21) / (ema21 + 1e-9)) * 100.0
+    if "open" in out.columns:
+        op = out["open"].astype(float)
+        out["Corpo Vela (%)"] = ((close - op) / (op + 1e-9)) * 100.0
+    else:
+        out["Corpo Vela (%)"] = close.pct_change() * 100.0
+    low24 = low.rolling(24).min()
+    high24 = high.rolling(24).max()
+    out["Range 24v (%)"] = ((close - low24) / (high24 - low24 + 1e-9)) * 100.0
+
     return out
 
 
 VAR_COLUMNS = [
     "RSI (14)",
     "BB Pos (%)",
+    "Range 24v (%)",
     "ADX (14)",
     "MACD Hist (%)",
     "Sep P2-P3 (%)",
     "Disp. P2-P6 (%)",
+    "Dist. SMA50 (%)",
+    "Dist. SMA200 (%)",
+    "EMA9 vs EMA21 (%)",
     "Stretching (%)",
     "Compressão Mola (%)",
     "Velocidade (%)",
     "Aceleração",
+    "Corpo Vela (%)",
     "ATR (%)",
     "Vol Ratio (x)",
 ]
+
+
+def analyze_cycle_sl_tp_ts(df_vars: pd.DataFrame, cycles_df: pd.DataFrame) -> dict:
+    """Calcula estatísticas de SL, TP, TS e Duração a partir de todos os ciclos detetados."""
+    if cycles_df.empty or df_vars.empty:
+        return {}
+    idxs = [int(i) for i in cycles_df["idx_entry"].tolist() if 0 <= int(i) < len(df_vars)]
+    atr_med = float(df_vars.iloc[idxs]["ATR (%)"].median()) if (idxs and "ATR (%)" in df_vars.columns) else 0.75
+    if pd.isna(atr_med) or atr_med <= 0:
+        atr_med = 0.75
+    profits = cycles_df["profit_pct"].astype(float)
+    candles = cycles_df["candles"].astype(float)
+    sl_sug = round(max(2.0, min(6.0, atr_med * 3.2)), 2)
+    tp_med = round(float(profits.median()), 2)
+    tp_p75 = round(float(np.percentile(profits, 75)), 2)
+    tp_sug = round(max(3.5, tp_med * 1.3), 2)
+    ts_sug = round(max(1.2, sl_sug * 0.6), 2)
+    return {
+        "atr_med": round(atr_med, 3),
+        "sl_sug": sl_sug,
+        "tp_med": tp_med,
+        "tp_p75": tp_p75,
+        "tp_sug": tp_sug,
+        "ts_sug": ts_sug,
+        "rr_ratio": round(tp_sug / sl_sug, 2) if sl_sug > 0 else 0.0,
+        "dur_med": int(candles.median()),
+        "dur_p80": int(np.percentile(candles, 80)),
+    }
 
 
 def analyze_xray_rules(df_vars: pd.DataFrame, cycles_df: pd.DataFrame) -> pd.DataFrame:
