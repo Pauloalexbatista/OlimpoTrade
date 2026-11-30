@@ -92,11 +92,19 @@ def render():
     if "alpaca_bot_log" not in st.session_state:
         st.session_state.alpaca_bot_log = []
 
+    sim_mode = st.checkbox(
+        "🧪 Modo Simulação Local (guarda entrada/saída e calcula P&L sem enviar ordens à Alpaca)",
+        value=bool(bot_state.get("sim_mode", True)),
+        key="alpaca_sim_mode",
+        disabled=is_bot_running,
+    )
+
     with col_b5:
         st.markdown("<div style='height:26px'></div>", unsafe_allow_html=True)
         if st.button("▶️ Iniciar", type="primary", use_container_width=True, disabled=is_bot_running):
             write_bot_state({
                 "enabled": True,
+                "sim_mode": bool(sim_mode),
                 "symbol": bot_symbol,
                 "strategy": bot_strategy,
                 "capital": float(bot_capital),
@@ -106,6 +114,10 @@ def render():
                 "min_p2_p3_pct": float(st.session_state.get("tg_min_p2_p3_pct", 0.15) or 0.15),
                 "interval": int(interval_sec),
                 "last_signal": None,
+                "sim_position": None,
+                "sim_total_pnl_usd": float(bot_state.get("sim_total_pnl_usd", 0.0) or 0.0),
+                "sim_trades_count": int(bot_state.get("sim_trades_count", 0) or 0),
+                "sim_wins": int(bot_state.get("sim_wins", 0) or 0),
             })
             st.rerun()
     with col_b6:
@@ -124,9 +136,13 @@ def render():
         interval = int(bot_state.get("interval", 60))
         st_autorefresh(interval=interval * 1000, key="alpaca_autorefresh")
         last_msg = bot_state.get("last_message", "A aguardar próximo ciclo na VPS...")
+        mode_tag = "🧪 SIMULAÇÃO" if bot_state.get("sim_mode", True) else "🌐 ALPACA API"
+        sim_pnl = float(bot_state.get("sim_total_pnl_usd", 0.0) or 0.0)
+        sim_cnt = int(bot_state.get("sim_trades_count", 0) or 0)
+        sim_extra = f" | Trades SIM: **{sim_cnt}** (**{sim_pnl:+.2f}$**)" if bot_state.get("sim_mode", True) else ""
         st.success(
-            f"🟢 **Bot ATIVO 24h na VPS** — **{bot_state.get('symbol')}** | **{bot_state.get('strategy')}** | "
-            f"**${float(bot_state.get('capital', 100)):.0f}/ordem** | ciclo **{interval}s** · Último: `{last_msg}`"
+            f"🟢 **Bot ATIVO 24h na VPS ({mode_tag})** — **{bot_state.get('symbol')}** | **{bot_state.get('strategy')}** | "
+            f"**${float(bot_state.get('capital', 100)):.0f}/ordem** | ciclo **{interval}s**{sim_extra} · Último: `{last_msg}`"
         )
         # Atualiza o gráfico ao vivo a partir da Alpaca
         bot_symbol = bot_state.get("symbol", bot_symbol)
@@ -345,8 +361,34 @@ def _append_market_check_log(row: dict):
 
 
 def _render_market_checks_log():
-    """Mostra resumo e download do histórico persistente de verificações de mercado (metade direita)."""
-    from alpaca_bot_runner import get_checks_csv_file
+    """Mostra resumo e download do histórico persistente de verificações e trades simulados (metade direita)."""
+    from alpaca_bot_runner import get_checks_csv_file, get_sim_trades_file
+    sim_path = get_sim_trades_file()
+    if sim_path.exists():
+        try:
+            df_sim = pd.read_csv(sim_path)
+            if not df_sim.empty:
+                total_pnl = float(df_sim["pnl_usd"].sum())
+                wins = int((df_sim["pnl_usd"] > 0).sum())
+                wr = (wins / len(df_sim) * 100.0) if len(df_sim) else 0.0
+                st.markdown("**🧪 Trades Simulados (`alpaca_sim_trades.csv`)**")
+                s1, s2, s3, s4 = st.columns([1, 1, 1, 1.3])
+                s1.metric("Trades", len(df_sim))
+                s2.metric("Win Rate", f"{wr:.0f}%")
+                s3.metric("P&L Total", f"{total_pnl:+.2f}$")
+                with s4:
+                    st.download_button(
+                        "⬇️ Trades CSV",
+                        data=sim_path.read_bytes(),
+                        file_name="alpaca_sim_trades.csv",
+                        mime="text/csv",
+                        use_container_width=True,
+                    )
+                cols_sim = [c for c in ["exit_time_utc", "symbol", "entry_price", "exit_price", "pnl_pct", "pnl_usd", "exit_reason"] if c in df_sim.columns]
+                st.dataframe(df_sim[cols_sim].tail(10).iloc[::-1], use_container_width=True, hide_index=True, height=160)
+        except Exception:
+            pass
+
     log_path = get_checks_csv_file()
     st.markdown("**🕒 Movimentos & Verificações (`alpaca_market_checks.csv`)**")
     if not log_path.exists():

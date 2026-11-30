@@ -24,6 +24,51 @@ def get_checks_csv_file() -> Path:
     return get_state_dir() / "alpaca_market_checks.csv"
 
 
+def get_sim_trades_file() -> Path:
+    return get_state_dir() / "alpaca_sim_trades.csv"
+
+
+def append_sim_trade_log(row: dict) -> None:
+    log_path = get_sim_trades_file()
+    fieldnames = [
+        "entry_time_utc", "exit_time_utc", "symbol", "strategy",
+        "capital", "entry_price", "exit_price", "pnl_pct", "pnl_usd", "exit_reason",
+    ]
+    file_exists = log_path.exists()
+    with open(log_path, "a", newline="", encoding="utf-8") as f:
+        writer = csv.DictWriter(f, fieldnames=fieldnames)
+        if not file_exists:
+            writer.writeheader()
+        writer.writerow({k: row.get(k, "") for k in fieldnames})
+
+
+def _close_sim_position(cfg: dict, sim_pos: dict, current_price: float, now_utc, reason: str) -> tuple[float, float]:
+    """Fecha a posição simulada, regista o trade em CSV e atualiza os totais em cfg."""
+    entry_p = float(sim_pos["entry_price"])
+    pos_cap = float(sim_pos["capital"])
+    pnl_pct = (current_price - entry_p) / entry_p * 100.0
+    pnl_usd = pos_cap * (pnl_pct / 100.0)
+    append_sim_trade_log({
+        "entry_time_utc": sim_pos.get("entry_time_utc", ""),
+        "exit_time_utc": now_utc.isoformat(),
+        "symbol": cfg["symbol"],
+        "strategy": cfg["strategy"],
+        "capital": round(pos_cap, 2),
+        "entry_price": round(entry_p, 6),
+        "exit_price": round(current_price, 6),
+        "pnl_pct": round(pnl_pct, 4),
+        "pnl_usd": round(pnl_usd, 4),
+        "exit_reason": reason,
+    })
+    cfg["sim_total_pnl_usd"] = round(float(cfg.get("sim_total_pnl_usd", 0.0) or 0.0) + pnl_usd, 4)
+    cfg["sim_trades_count"] = int(cfg.get("sim_trades_count", 0) or 0) + 1
+    if pnl_usd > 0:
+        cfg["sim_wins"] = int(cfg.get("sim_wins", 0) or 0) + 1
+    cfg["sim_position"] = None
+    cfg["last_signal"] = "SELL"
+    return pnl_usd, pnl_pct
+
+
 def read_bot_state() -> dict:
     path = get_state_file()
     try:
@@ -175,10 +220,54 @@ def run_alpaca_paper_cycle(cfg: dict) -> tuple:
     signal = compute_signal_for_df(df, strategy, p2, p3, p4, p5, p6, min_p2_p3)
     last = df.iloc[-1]
     current_price = float(last["close"])
+    sim_mode = cfg.get("sim_mode", True)
+    sl_pct = float(cfg.get("sl_pct", 0.0) or 0.0)
     order_action = "NONE"
     notes = f"Monitorizado (ultimo sinal: {last_signal or 'nenhum'})"
 
-    if signal and signal != last_signal:
+    if sim_mode:
+        sim_pos = cfg.get("sim_position")
+        # Verificar Stop Loss em posição simulada aberta
+        if sim_pos and sl_pct > 0:
+            entry_p = float(sim_pos["entry_price"])
+            unrealized_pct = (current_price - entry_p) / entry_p * 100.0
+            if unrealized_pct <= -sl_pct:
+                pnl_usd, pnl_pct = _close_sim_position(cfg, sim_pos, current_price, now_utc, "STOP_LOSS")
+                order_action = "SIM_SL"
+                notes = f"[{now_str}] 🛑 [SIM] STOP LOSS {symbol} @ ${current_price:.2f} | P&L: {pnl_usd:+.2f}$ ({pnl_pct:+.2f}%)"
+                sim_pos = None
+
+        if order_action == "NONE" and signal and signal != last_signal:
+            if signal == "BUY":
+                if not sim_pos:
+                    cfg["sim_position"] = {
+                        "symbol": symbol,
+                        "entry_price": round(current_price, 6),
+                        "capital": round(capital, 2),
+                        "qty": round(capital / current_price, 8) if current_price > 0 else 0.0,
+                        "entry_time_utc": now_utc.isoformat(),
+                    }
+                    order_action = "SIM_BUY"
+                    notes = f"[{now_str}] 🟢 [SIM] BUY {symbol} ${capital:.2f} @ ${current_price:.2f}"
+                else:
+                    notes = f"[{now_str}] 🟡 [SIM] BUY ignorado (posição já aberta @ ${float(sim_pos['entry_price']):.2f})"
+                cfg["last_signal"] = "BUY"
+            else:
+                if sim_pos:
+                    pnl_usd, pnl_pct = _close_sim_position(cfg, sim_pos, current_price, now_utc, "SELL")
+                    order_action = "SIM_SELL"
+                    notes = f"[{now_str}] 🔴 [SIM] SELL {symbol} @ ${current_price:.2f} | P&L: {pnl_usd:+.2f}$ ({pnl_pct:+.2f}%)"
+                else:
+                    order_action = "SELL_NO_POS"
+                    notes = f"[{now_str}] ⚪ [SIM] Sinal SELL mas sem posição aberta."
+                cfg["last_signal"] = "SELL"
+        elif order_action == "NONE" and sim_pos:
+            entry_p = float(sim_pos["entry_price"])
+            pos_cap = float(sim_pos["capital"])
+            pnl_pct = (current_price - entry_p) / entry_p * 100.0
+            pnl_usd = pos_cap * (pnl_pct / 100.0)
+            notes = f"[SIM] Aberta @ ${entry_p:.2f} | P&L: {pnl_usd:+.2f}$ ({pnl_pct:+.2f}%)"
+    elif signal and signal != last_signal:
         try:
             if signal == "BUY":
                 result = place_order(symbol, "buy", qty=None, notional=capital)
@@ -198,6 +287,8 @@ def run_alpaca_paper_cycle(cfg: dict) -> tuple:
         except Exception as e:
             notes = f"[{now_str}] ❌ Erro ao executar ordem: {e}"
             order_action = "ORDER_ERROR"
+            if "40010001" in str(e) or "not allowed" in str(e).lower():
+                cfg["last_signal"] = signal
 
     cfg["last_run_utc"] = now_utc.isoformat()
     cfg["last_price"] = round(current_price, 6)
