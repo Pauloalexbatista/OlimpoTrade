@@ -466,8 +466,9 @@ def load_uploaded_csv(uploaded_file):
         return False
 
 def _render_historical_study_and_strategy_builder():
-    """Painel de estudo histórico multi-moeda (até 10 anos) + criação de Estratégias Base."""
+    """Painel de Radiografia Histórica por Picos & Vales + Criador de Estratégias Base."""
     from datetime import datetime, timedelta, timezone
+    import plotly.graph_objects as go
     from lab_strategies_store import (
         TOP_10_COINS,
         delete_lab_strategy,
@@ -475,11 +476,16 @@ def _render_historical_study_and_strategy_builder():
         load_lab_strategies,
         save_lab_strategy,
     )
+    from xray_engine import (
+        analyze_xray_rules,
+        compute_all_variables,
+        detect_profitable_cycles,
+    )
 
-    st.markdown("#### 🔬 Estudo Histórico por Moeda & Criador de Estratégias Base")
+    st.markdown("#### 🔬 Radiografia Histórica por Moeda (Picos & Vales)")
     st.caption(
-        "Analisa até 10 anos de histórico (com cache local em SQLite), descobre como estavam todas as variáveis "
-        "nos momentos de lucro acima do % definido e guarda estratégias base com os seus valores próprios."
+        "Identifica os ciclos reais de lucro LONG (fundo → topo) e SHORT (topo → fundo) acima do % mínimo, "
+        "fotografa todas as variáveis nas pontas de entrada e separa Regras Fortes de Ruído (50/50)."
     )
 
     c_sym, c_tf, c_per = st.columns([1.2, 0.8, 1.3])
@@ -494,8 +500,8 @@ def _render_historical_study_and_strategy_builder():
     with c_per:
         period_mode = st.selectbox(
             "Período Histórico:",
-            ["3 Meses", "6 Meses", "1 Ano", "2 Anos", "4 Anos", "10 Anos", "Intervalo Personalizado"],
-            index=2,
+            ["1 Mês", "3 Meses", "6 Meses", "1 Ano", "2 Anos", "4 Anos", "10 Anos", "Intervalo Personalizado"],
+            index=0,
             key="lab_period_mode",
         )
 
@@ -503,7 +509,7 @@ def _render_historical_study_and_strategy_builder():
     if period_mode == "Intervalo Personalizado":
         cd1, cd2 = st.columns(2)
         with cd1:
-            d_start = st.date_input("De:", value=(now_utc - timedelta(days=365)).date(), key="lab_date_start")
+            d_start = st.date_input("De:", value=(now_utc - timedelta(days=30)).date(), key="lab_date_start")
         with cd2:
             d_end = st.date_input("Até:", value=now_utc.date(), key="lab_date_end")
         start_dt = datetime(d_start.year, d_start.month, d_start.day, tzinfo=timezone.utc)
@@ -511,6 +517,7 @@ def _render_historical_study_and_strategy_builder():
         period_label = f"{d_start} → {d_end}"
     else:
         days_map = {
+            "1 Mês": 30,
             "3 Meses": 90,
             "6 Meses": 180,
             "1 Ano": 365,
@@ -518,35 +525,35 @@ def _render_historical_study_and_strategy_builder():
             "4 Anos": 1460,
             "10 Anos": 3650,
         }
-        start_dt = now_utc - timedelta(days=days_map.get(period_mode, 365))
+        start_dt = now_utc - timedelta(days=days_map.get(period_mode, 30))
         end_dt = now_utc
         period_label = period_mode
 
     if period_mode in ("4 Anos", "10 Anos") and study_tf == "15m":
         st.warning("⚠️ 4–10 anos em `15m` gera centenas de milhares de velas. Para ciclos longos recomenda-se `1h`, `4h` ou `1d`.")
 
-    with st.expander("⚙️ Configurações do Estudo & Variáveis Base", expanded=False):
-        cfg1, cfg2, cfg3, cfg4 = st.columns(4)
+    with st.expander("⚙️ Configurações da Radiografia (Critério de Ciclo & Régua de Médias)", expanded=False):
+        cfg1, cfg2, cfg3 = st.columns(3)
         with cfg1:
-            min_gain_pct = st.number_input("Lucro/Queda Mínimo (%):", min_value=0.2, max_value=20.0, value=float(st.session_state.get("math_min_gain_pct", 1.0)), step=0.1, key="lab_cfg_min_gain")
-            lookahead = st.number_input("Janela Futura (velas):", min_value=5, max_value=200, value=int(st.session_state.get("math_lookahead", 30)), step=5, key="lab_cfg_lookahead")
+            min_gain_pct = st.number_input(
+                "Lucro Mínimo do Ciclo (%):",
+                min_value=0.3, max_value=25.0,
+                value=float(st.session_state.get("math_min_gain_pct", 1.0)),
+                step=0.1,
+                key="lab_cfg_min_gain",
+                help="Oscilação mínima entre um vale e um pico para contar como ciclo lucrativo.",
+            )
         with cfg2:
-            lp2 = st.number_input("Média P2:", min_value=2, max_value=50, value=int(st.session_state.get("tg_p2", 5)), key="lab_cfg_p2")
-            lp3 = st.number_input("Média P3:", min_value=3, max_value=100, value=int(st.session_state.get("tg_p3", 13)), key="lab_cfg_p3")
-            lp4 = st.number_input("Média P4:", min_value=5, max_value=150, value=int(st.session_state.get("tg_p4", 21)), key="lab_cfg_p4")
+            lp2 = st.number_input("Régua P2:", min_value=2, max_value=50, value=int(st.session_state.get("tg_p2", 5)), key="lab_cfg_p2")
+            lp3 = st.number_input("Régua P3:", min_value=3, max_value=100, value=int(st.session_state.get("tg_p3", 13)), key="lab_cfg_p3")
+            lp4 = st.number_input("Régua P4:", min_value=5, max_value=150, value=int(st.session_state.get("tg_p4", 21)), key="lab_cfg_p4")
         with cfg3:
-            lp5 = st.number_input("Média P5:", min_value=10, max_value=250, value=int(st.session_state.get("tg_p5", 55)), key="lab_cfg_p5")
-            lp6 = st.number_input("Média P6:", min_value=20, max_value=400, value=int(st.session_state.get("tg_p6", 144)), key="lab_cfg_p6")
-            adx_thr = st.number_input("ADX Limiar:", min_value=10.0, max_value=50.0, value=27.0, step=1.0, key="lab_cfg_adx")
-        with cfg4:
-            sl_base = st.number_input("Stop Loss (%):", min_value=0.0, max_value=25.0, value=float(st.session_state.get("tg_sl_pct", 2.0)), step=0.5, key="lab_cfg_sl")
-            tp_base = st.number_input("Take Profit (%):", min_value=0.0, max_value=50.0, value=float(st.session_state.get("tg_tp_pct", 7.0)), step=0.5, key="lab_cfg_tp")
-            ts_base = st.number_input("Trailing Stop (%):", min_value=0.0, max_value=20.0, value=float(st.session_state.get("tg_ts_pct", 1.5)), step=0.5, key="lab_cfg_ts")
+            lp5 = st.number_input("Régua P5:", min_value=10, max_value=250, value=int(st.session_state.get("tg_p5", 55)), key="lab_cfg_p5")
+            lp6 = st.number_input("Régua P6:", min_value=20, max_value=400, value=int(st.session_state.get("tg_p6", 144)), key="lab_cfg_p6")
 
         st.session_state["math_min_gain_pct"] = float(min_gain_pct)
-        st.session_state["math_lookahead"] = int(lookahead)
 
-    if st.button("📥 Carregar Histórico & Analisar Momentos de Lucro", type="primary", use_container_width=True, key="lab_btn_fetch_analyze"):
+    if st.button("🔬 Tirar Radiografia da Moeda", type="primary", use_container_width=True, key="lab_btn_fetch_analyze"):
         prog = st.progress(0.05, text=f"A carregar {study_symbol} ({study_tf}) — {period_label}...")
         try:
             def _cb(pct, n_rows):
@@ -579,34 +586,116 @@ def _render_historical_study_and_strategy_builder():
             st.error(f"Erro ao analisar histórico: {exc}")
 
     meta = st.session_state.get("math_last_study_meta")
-    if meta and "math_df" in st.session_state and st.session_state.math_df is not None and len(st.session_state.math_df) > 40:
-        df_m = st.session_state.math_df
+    df_raw_real = st.session_state.get("math_df_real")
+    if meta and df_raw_real is not None and len(df_raw_real) > 40:
         min_g = float(st.session_state.get("math_min_gain_pct", 1.0))
-        look_n = int(st.session_state.get("math_lookahead", 30))
-        fundos_m, topos_m = find_structural_points(df_m, min_gain_pct=min_g, lookahead=look_n)
+        p2_u = int(st.session_state.get("tg_p2", 5))
+        p3_u = int(st.session_state.get("tg_p3", 13))
+        p4_u = int(st.session_state.get("tg_p4", 21))
+        p5_u = int(st.session_state.get("tg_p5", 55))
+        p6_u = int(st.session_state.get("tg_p6", 144))
+
+        df_long_cyc, df_short_cyc = detect_profitable_cycles(df_raw_real, min_profit_pct=min_g)
+        df_vars = compute_all_variables(df_raw_real, p2=p2_u, p3=p3_u, p4=p4_u, p5=p5_u, p6=p6_u)
+
         st.success(
             f"✅ **{meta['symbol']} ({meta['timeframe']})** · Período: **{meta['period_label']}** · "
-            f"**{meta['candles']} velas** · Encontrados **{len(fundos_m)} fundos (≥+{min_g:.1f}%)** e **{len(topos_m)} topos (≤-{min_g:.1f}%)**."
+            f"**{meta['candles']} velas** · Ciclos ≥ `{min_g:.1f}%`: "
+            f"**{len(df_long_cyc)} LONG** (fundo→topo) e **{len(df_short_cyc)} SHORT** (topo→fundo)."
         )
 
-        df_opp_m = get_pattern_stats(fundos_m, df_m)
-        if not df_opp_m.empty:
-            adx_med = float(df_opp_m["adx"].median()) if "adx" in df_opp_m.columns else 25.0
-            rsi_med = float(df_opp_m["rsi"].median()) if "rsi" in df_opp_m.columns else 40.0
-            sep_med = float(df_opp_m["sep_p2_p3_pct"].median()) if "sep_p2_p3_pct" in df_opp_m.columns else 0.15
-            vol_med = float(df_opp_m["vol_ratio"].median()) if "vol_ratio" in df_opp_m.columns else 1.0
-            macd_pos_pct = float((df_opp_m["macd"] > 0).mean() * 100) if "macd" in df_opp_m.columns else 50.0
-            strt_med = float(df_opp_m["Stretching"].median()) if "Stretching" in df_opp_m.columns else 1.0
+        # Gráfico visual dos picos e vales para o utilizador validar os ciclos
+        df_plot = df_raw_real.tail(800) if len(df_raw_real) > 800 else df_raw_real
+        offset_idx = len(df_raw_real) - len(df_plot)
+        fig_xray = go.Figure()
+        fig_xray.add_trace(go.Scatter(
+            x=df_plot.index, y=df_plot["close"],
+            name=meta["symbol"], line=dict(color="#60a5fa", width=1.6),
+        ))
+        if not df_long_cyc.empty:
+            vis_l = df_long_cyc[df_long_cyc["idx_entry"] >= offset_idx]
+            if not vis_l.empty:
+                fig_xray.add_trace(go.Scatter(
+                    x=[df_raw_real.index[i] for i in vis_l["idx_entry"]],
+                    y=vis_l["price_entry"],
+                    mode="markers",
+                    name="🟢 Início LONG (Vale)",
+                    marker=dict(symbol="triangle-up", size=11, color="#22c55e"),
+                ))
+        if not df_short_cyc.empty:
+            vis_s = df_short_cyc[df_short_cyc["idx_entry"] >= offset_idx]
+            if not vis_s.empty:
+                fig_xray.add_trace(go.Scatter(
+                    x=[df_raw_real.index[i] for i in vis_s["idx_entry"]],
+                    y=vis_s["price_entry"],
+                    mode="markers",
+                    name="🔴 Início SHORT / Topo",
+                    marker=dict(symbol="triangle-down", size=11, color="#ef4444"),
+                ))
+        fig_xray.update_layout(
+            height=340,
+            margin=dict(l=8, r=8, t=24, b=8),
+            template="plotly_dark",
+            paper_bgcolor="#0f172a",
+            plot_bgcolor="#0f172a",
+            legend=dict(orientation="h", yanchor="bottom", y=1.01, xanchor="left", x=0),
+        )
+        st.plotly_chart(fig_xray, use_container_width=True)
 
-            m1, m2, m3, m4, m5, m6 = st.columns(6)
-            m1.metric("ADX Mediano", f"{adx_med:.1f}")
-            m2.metric("RSI Mediano", f"{rsi_med:.1f}")
-            m3.metric("Sep P2-P3", f"{sep_med:.2f}%")
-            m4.metric("Stretching", f"{strt_med:.2f}%")
-            m5.metric("Vol Ratio", f"{vol_med:.2f}x")
-            m6.metric("MACD > 0", f"{macd_pos_pct:.0f}%")
+        tab_x_long, tab_x_short = st.tabs([
+            f"🟢 Radiografia LONG ({len(df_long_cyc)} ciclos)",
+            f"🔴 Radiografia SHORT ({len(df_short_cyc)} ciclos)",
+        ])
 
-            with st.expander("💾 Guardar Estratégia Base a partir deste Estudo", expanded=False):
+        xray_long_rules = analyze_xray_rules(df_vars, df_long_cyc)
+        xray_short_rules = analyze_xray_rules(df_vars, df_short_cyc)
+
+        with tab_x_long:
+            if df_long_cyc.empty:
+                st.info(f"Nenhum ciclo LONG ≥ {min_g:.1f}% encontrado neste período.")
+            else:
+                k1, k2, k3, k4 = st.columns(4)
+                k1.metric("Ciclos LONG", len(df_long_cyc))
+                k2.metric("Lucro Médio", f"+{df_long_cyc['profit_pct'].mean():.2f}%")
+                k3.metric("Duração Média", f"{df_long_cyc['candles'].mean():.0f} velas")
+                k4.metric("TP Sugerido (Mediana)", f"+{df_long_cyc['profit_pct'].median():.2f}%")
+                if not xray_long_rules.empty:
+                    st.markdown("**🧬 Comportamento das Variáveis nas Entradas LONG (80% vs Mercado Normal):**")
+                    st.dataframe(xray_long_rules, use_container_width=True, hide_index=True)
+                with st.expander("📋 Ver lista de ciclos LONG detetados", expanded=False):
+                    st.dataframe(df_long_cyc[["time_entry", "price_entry", "time_exit", "price_exit", "profit_pct", "candles"]], use_container_width=True, hide_index=True)
+
+        with tab_x_short:
+            if df_short_cyc.empty:
+                st.info(f"Nenhum ciclo SHORT ≥ {min_g:.1f}% encontrado neste período.")
+            else:
+                k1, k2, k3, k4 = st.columns(4)
+                k1.metric("Ciclos SHORT", len(df_short_cyc))
+                k2.metric("Queda Média", f"{df_short_cyc['profit_pct'].mean():.2f}%")
+                k3.metric("Duração Média", f"{df_short_cyc['candles'].mean():.0f} velas")
+                k4.metric("Queda Mediana", f"{df_short_cyc['profit_pct'].median():.2f}%")
+                if not xray_short_rules.empty:
+                    st.markdown("**🧬 Comportamento das Variáveis nas Entradas SHORT / Saídas (80% vs Mercado Normal):**")
+                    st.dataframe(xray_short_rules, use_container_width=True, hide_index=True)
+                with st.expander("📋 Ver lista de ciclos SHORT detetados", expanded=False):
+                    st.dataframe(df_short_cyc[["time_entry", "price_entry", "time_exit", "price_exit", "profit_pct", "candles"]], use_container_width=True, hide_index=True)
+
+        # Guardar Estratégia Base com os valores descobertos pela Radiografia
+        if not df_long_cyc.empty:
+            def _med(df_r, var_name, default):
+                if df_r is None or df_r.empty:
+                    return default
+                hit = df_r[df_r["Variável"] == var_name]
+                return float(hit["Mediana Lucro"].iloc[0]) if not hit.empty else default
+
+            adx_disc = _med(xray_long_rules, "ADX (14)", 27.0)
+            sep_disc = _med(xray_long_rules, "Sep P2-P3 (%)", 0.15)
+            strt_disc = _med(xray_long_rules, "Stretching (%)", 1.0)
+            vol_disc = _med(xray_long_rules, "Vol Ratio (x)", 1.0)
+            macd_disc = _med(xray_long_rules, "MACD Hist (%)", 0.0)
+            tp_disc = round(float(df_long_cyc["profit_pct"].median()), 2)
+
+            with st.expander("💾 Guardar Estratégia Base a partir desta Radiografia", expanded=False):
                 default_name = f"{meta['symbol'].replace('/', '')}_{meta['timeframe']}_{min_g:.1f}pct"
                 s_name = st.text_input("Nome da Estratégia:", value=default_name, key="lab_save_strat_name")
                 s_type = st.selectbox(
@@ -619,11 +708,16 @@ def _render_historical_study_and_strategy_builder():
                     ],
                     key="lab_save_strat_type",
                 )
+                c_s1, c_s2, c_s3 = st.columns(3)
+                sl_save = c_s1.number_input("SL Base (%):", min_value=0.2, max_value=20.0, value=1.2, step=0.1, key="lab_save_sl")
+                tp_save = c_s2.number_input("TP Sugerido (%):", min_value=0.5, max_value=50.0, value=max(1.0, tp_disc), step=0.5, key="lab_save_tp")
+                ts_save = c_s3.number_input("TS Base (%):", min_value=0.2, max_value=20.0, value=1.0, step=0.1, key="lab_save_ts")
+
                 c_f1, c_f2, c_f3, c_f4 = st.columns(4)
-                f_sqz = c_f1.checkbox("Filtro Squeeze", value=(strt_med < 1.2), key="lab_save_sqz")
+                f_sqz = c_f1.checkbox("Filtro Squeeze", value=(strt_disc < 1.2), key="lab_save_sqz")
                 f_mom = c_f2.checkbox("Filtro Momentum", value=True, key="lab_save_mom")
-                f_macd = c_f3.checkbox("Filtro MACD", value=(macd_pos_pct >= 55.0), key="lab_save_macd")
-                f_vol = c_f4.checkbox("Filtro Volume", value=(vol_med >= 1.2), key="lab_save_vol")
+                f_macd = c_f3.checkbox("Filtro MACD", value=(macd_disc > 0), key="lab_save_macd")
+                f_vol = c_f4.checkbox("Filtro Volume", value=(vol_disc >= 1.2), key="lab_save_vol")
 
                 if st.button("💾 Guardar Estratégia Base (Valores Imutáveis)", type="primary", key="lab_btn_save_strat"):
                     entry = {
@@ -632,39 +726,34 @@ def _render_historical_study_and_strategy_builder():
                         "timeframe": meta["timeframe"],
                         "period_label": meta["period_label"],
                         "min_gain_pct": min_g,
-                        "lookahead": look_n,
                         "strategy_type": s_type,
                         "params": {
-                            "tg_p2": int(st.session_state.get("lab_cfg_p2", 5)),
-                            "tg_p3": int(st.session_state.get("lab_cfg_p3", 13)),
-                            "tg_p4": int(st.session_state.get("lab_cfg_p4", 21)),
-                            "tg_p5": int(st.session_state.get("lab_cfg_p5", 55)),
-                            "tg_p6": int(st.session_state.get("lab_cfg_p6", 144)),
-                            "tg_sl_pct": float(st.session_state.get("lab_cfg_sl", 2.0)),
-                            "tg_tp_pct": float(st.session_state.get("lab_cfg_tp", 7.0)),
-                            "tg_ts_pct": float(st.session_state.get("lab_cfg_ts", 1.5)),
-                            "tg_min_p2_p3_pct": round(sep_med, 2),
-                            "tg_lagarta_min_disp": round(strt_med, 2),
+                            "tg_p2": p2_u,
+                            "tg_p3": p3_u,
+                            "tg_p4": p4_u,
+                            "tg_p5": p5_u,
+                            "tg_p6": p6_u,
+                            "tg_sl_pct": float(sl_save),
+                            "tg_tp_pct": float(tp_save),
+                            "tg_ts_pct": float(ts_save),
+                            "tg_min_p2_p3_pct": round(sep_disc, 2),
+                            "tg_lagarta_min_disp": round(strt_disc, 2),
                             "tg_filter_squeeze_active": bool(f_sqz),
                             "tg_filter_momentum_active": bool(f_mom),
                             "tg_filter_macd_active": bool(f_macd),
                             "tg_filter_volume_active": bool(f_vol),
-                            "tg_volume_threshold_pct": round(max(0.0, (vol_med - 1.0) * 100.0), 1),
-                            "adx_threshold": float(st.session_state.get("lab_cfg_adx", 27.0)),
+                            "tg_volume_threshold_pct": round(max(0.0, (vol_disc - 1.0) * 100.0), 1),
+                            "adx_threshold": round(adx_disc, 1),
                         },
                         "stats_summary": {
-                            "fundos": len(fundos_m),
-                            "topos": len(topos_m),
-                            "adx_median": round(adx_med, 2),
-                            "rsi_median": round(rsi_med, 2),
-                            "sep_p2_p3_median": round(sep_med, 3),
-                            "stretching_median": round(strt_med, 3),
-                            "vol_ratio_median": round(vol_med, 2),
+                            "long_cycles": len(df_long_cyc),
+                            "short_cycles": len(df_short_cyc),
+                            "tp_median_pct": tp_disc,
                         },
                         "created_at": datetime.now(timezone.utc).isoformat(),
                     }
                     save_lab_strategy(entry)
-                    st.success(f"⭐ Estratégia `{s_name}` guardada em `lab_strategies.json`! Já podes aplicá-la nos Testes (Fase 1).")
+                    st.success(f"⭐ Estratégia `{s_name}` guardada em `lab_strategies.json`!")
 
     saved_strats = load_lab_strategies()
     if saved_strats:
