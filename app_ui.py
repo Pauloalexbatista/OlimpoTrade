@@ -758,20 +758,6 @@ else:
     stage_archive = None
 
 with stage_lab:
-    st.markdown("""
-    <div style="background:#ffffff;border:1px solid #e2e8f0;border-left:5px solid #4f46e5;
-                border-radius:12px;padding:16px 20px;margin-bottom:14px;
-                box-shadow:0 2px 10px rgba(15,23,42,0.04);">
-        <h3 style="margin:0 0 5px 0;color:#0f172a;font-size:1.2rem;">
-            🧪 Fase 1 — Laboratório de Estratégias &amp; Estudo Histórico
-        </h3>
-        <p style="margin:0;color:#475569;font-size:0.9rem;line-height:1.5;">
-            Estuda o histórico por moeda no <b>Lab Matemático</b>, guarda estratégias base com as suas variáveis próprias e
-            aplica-as no <b>Simulador Principal</b> ou no <b>Otimizador</b> antes de avançar para a <b>Fase 2</b>.
-        </p>
-    </div>
-    """, unsafe_allow_html=True)
-
     from lab_strategies_store import load_lab_strategies as _load_lab_strats_ui
     _lab_strats = _load_lab_strats_ui()
     if _lab_strats:
