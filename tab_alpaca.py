@@ -130,7 +130,11 @@ def render():
     st.caption(f"🧬 Centro de Comando: **P2={p2} · P3={p3} · P4={p4} · P5={p5} · P6={p6} · SL={sl_pct}%**")
 
     # Estado persistente do Bot 24h na VPS (mantém-se ligado mesmo com PC desligado!)
+    from alpaca_bot_runner import get_checks_csv_file, get_sim_trades_file
     is_sim_mode = bool(bot_state.get("sim_mode", sim_mode))
+    checks_csv = get_checks_csv_file()
+    df_checks_all = _load_checks_df(checks_csv)
+
     if is_bot_running:
         from streamlit_autorefresh import st_autorefresh
 
@@ -150,13 +154,26 @@ def render():
             else "⚪ Sem posição aberta (a aguardar sinal BUY)"
         )
         px_txt = f"&#36;{float(last_px):,.2f}" if last_px else "—"
+
+        # Heartbeat real: verifica há quanto tempo foi o último ciclo
+        age_sec, last_run_str = _compute_heartbeat(bot_state, df_checks_all)
+        stale_limit = max(interval * 3, 180)
+        is_alive = age_sec is not None and age_sec <= stale_limit
+        if is_alive:
+            bg, bd, bar, fg, sub_fg = "#ecfdf5", "#a7f3d0", "#10b981", "#065f46", "#047857"
+            status_title = f"🟢 BOT ON — A CORRER NA VPS (há {_format_age(age_sec)})"
+        else:
+            bg, bd, bar, fg, sub_fg = "#fffbeb", "#fde68a", "#f59e0b", "#92400e", "#b45309"
+            age_txt = f"há {_format_age(age_sec)}" if age_sec is not None else "sem registo de ciclos"
+            status_title = f"🟡 BOT ATIVADO MAS SEM RESPOSTA ({age_txt}) — verifica o serviço na VPS"
+
         st.markdown(
             f"""
-            <div style="background:#ecfdf5;border:1px solid #a7f3d0;border-left:6px solid #10b981;
-                        border-radius:10px;padding:12px 16px;margin-bottom:12px;color:#065f46;font-size:0.9rem;">
+            <div style="background:{bg};border:1px solid {bd};border-left:6px solid {bar};
+                        border-radius:10px;padding:12px 16px;margin-bottom:12px;color:{fg};font-size:0.9rem;">
                 <div style="display:flex;flex-wrap:wrap;justify-content:space-between;gap:8px;align-items:center;">
                     <div>
-                        <span style="font-weight:700;font-size:1rem;">🟢 BOT ON — 24h na VPS</span>
+                        <span style="font-weight:700;font-size:1rem;">{status_title}</span>
                         &nbsp;|&nbsp; <b>{mode_tag}</b>
                         &nbsp;|&nbsp; Ativo: <b>{bot_state.get('symbol')}</b>
                         &nbsp;|&nbsp; Estratégia: <b>{bot_state.get('strategy')}</b>
@@ -165,9 +182,10 @@ def render():
                         Preço atual: {px_txt} &nbsp;|&nbsp; {pos_badge}
                     </div>
                 </div>
-                <div style="margin-top:6px;font-size:0.84rem;color:#047857;">
+                <div style="margin-top:6px;font-size:0.84rem;color:{sub_fg};">
                     Capital/ordem: <b>&#36;{float(bot_state.get('capital', 100)):.0f}</b>
                     &nbsp;·&nbsp; Ciclo: <b>{interval}s</b>
+                    &nbsp;·&nbsp; Último ciclo UTC: <b>{last_run_str}</b>
                     &nbsp;·&nbsp; Trades SIM: <b>{sim_cnt}</b>{wr_txt} (P&amp;L fechado: <b>{sim_pnl:+.2f}&#36;</b>)
                     &nbsp;·&nbsp; Último evento: <code>{last_msg}</code>
                 </div>
@@ -187,16 +205,18 @@ def render():
             unsafe_allow_html=True,
         )
 
-    # ── Ecrã Principal 50% / 50%: Gráfico ao Vivo + Lista de Movimentos ────────
+    # ── Ecrã Principal 50% / 50%: Gráfico ao Vivo + Saúde & Curva P&L ──────────
+    sim_csv = get_sim_trades_file()
+    df_sim_all = _load_sim_trades_df(sim_csv)
+
     col_chart, col_moves = st.columns([1.05, 1.0])
     with col_chart:
         _render_live_chart(bot_symbol, p2, p3, p4, p5, p6, bot_state=bot_state)
     with col_moves:
-        _render_market_checks_log()
+        _render_health_and_pnl_panel(df_checks_all, df_sim_all, bot_state)
 
-    # ── Rodapé compacto: Posições | Trades/Ordens | Log de Eventos ─────────────
-    from alpaca_bot_runner import get_checks_csv_file, get_sim_trades_file
-    col_pos, col_ord, col_log = st.columns(3)
+    # ── Rodapé compacto: Posições | Trades Fechados | Eventos & Verificações ───
+    col_pos, col_ord, col_log = st.columns([0.9, 1.15, 1.15])
     with col_pos:
         st.markdown("**📊 Posição Atual (Simulação)**" if is_sim_mode else "**📊 Posições Abertas (Alpaca)**")
         if is_sim_mode:
@@ -233,19 +253,21 @@ def render():
                 st.error(f"Erro: {e}")
 
     with col_ord:
-        st.markdown("**🧾 Trades Simulados Fechados**" if is_sim_mode else "**📋 Ordens Recentes (Ativo Atual)**")
+        h_ord1, h_ord2 = st.columns([2.2, 1.0])
+        h_ord1.markdown("**🧾 Trades Simulados Fechados**" if is_sim_mode else "**📋 Ordens Recentes (Ativo Atual)**")
         if is_sim_mode:
-            sim_csv = get_sim_trades_file()
-            if sim_csv.exists():
-                try:
-                    df_st = pd.read_csv(sim_csv)
-                    if not df_st.empty:
-                        cols_st = [c for c in ["exit_time_utc", "symbol", "entry_price", "exit_price", "pnl_usd", "pnl_pct", "exit_reason"] if c in df_st.columns]
-                        st.dataframe(df_st[cols_st].tail(10).iloc[::-1], use_container_width=True, height=160, hide_index=True)
-                    else:
-                        st.caption("Ainda sem trades simulados fechados.")
-                except Exception as e:
-                    st.caption(f"Erro ao ler trades simulados: {e}")
+            if sim_csv.exists() and not df_sim_all.empty:
+                with h_ord2:
+                    st.download_button(
+                        "⬇️ CSV",
+                        data=sim_csv.read_bytes(),
+                        file_name="alpaca_sim_trades.csv",
+                        mime="text/csv",
+                        use_container_width=True,
+                        key="dl_sim_trades_footer",
+                    )
+                df_show_sim = _format_sim_trades_table(df_sim_all)
+                st.dataframe(df_show_sim.tail(15).iloc[::-1], use_container_width=True, height=230, hide_index=True)
             else:
                 st.caption("Ainda sem trades simulados fechados (aguardar BUY → SELL/SL).")
         else:
@@ -263,34 +285,51 @@ def render():
                 st.error(f"Erro: {e}")
 
     with col_log:
-        st.markdown("**📋 Eventos & Decisões do Bot**")
-        checks_csv = get_checks_csv_file()
-        events_shown = False
+        h_log1, h_log2 = st.columns([2.2, 1.0])
+        h_log1.markdown("**📋 Eventos & Verificações**")
         if checks_csv.exists():
-            try:
-                df_ev = pd.read_csv(checks_csv)
-                if not df_ev.empty and "order_action" in df_ev.columns:
-                    df_sig = df_ev[(df_ev["order_action"].fillna("NONE") != "NONE") | (df_ev["signal"].isin(["BUY", "SELL"]))].tail(8).iloc[::-1]
-                    if not df_sig.empty:
-                        events_shown = True
-                        for _, r_ev in df_sig.iterrows():
-                            act = str(r_ev.get("order_action", ""))
-                            ts_ev = str(r_ev.get("timestamp_local", ""))
-                            nt_ev = str(r_ev.get("notes", ""))
-                            if "BUY" in act or r_ev.get("signal") == "BUY":
-                                st.markdown(f"🟢 `{ts_ev}` — {nt_ev}")
-                            elif "SELL" in act or "SL" in act or "CLOSE" in act or r_ev.get("signal") == "SELL":
-                                st.markdown(f"🔴 `{ts_ev}` — {nt_ev}")
-                            else:
-                                st.caption(f"`{ts_ev}` — {nt_ev}")
-            except Exception:
-                pass
-        if not events_shown:
-            if st.session_state.alpaca_bot_log:
-                for entry in reversed(st.session_state.alpaca_bot_log[-8:]):
-                    st.caption(entry)
+            with h_log2:
+                st.download_button(
+                    "⬇️ CSV",
+                    data=checks_csv.read_bytes(),
+                    file_name="alpaca_market_checks.csv",
+                    mime="text/csv",
+                    use_container_width=True,
+                    key="dl_checks_footer",
+                )
+        if not df_checks_all.empty and "order_action" in df_checks_all.columns:
+            view_mode = st.radio(
+                "Filtro",
+                ["🎯 Só Eventos (BUY/SELL/SL/Erro)", "🕒 Todas as Verificações"],
+                horizontal=True,
+                label_visibility="collapsed",
+                key="alpaca_checks_filter",
+            )
+            if view_mode.startswith("🎯"):
+                df_ev = df_checks_all[df_checks_all["order_action"].fillna("NONE") != "NONE"].tail(20).iloc[::-1]
+                if df_ev.empty:
+                    st.caption("Sem compras, vendas ou erros registados ainda.")
+                else:
+                    cols_ev = [c for c in ["timestamp_local", "symbol", "price", "order_action", "notes"] if c in df_ev.columns]
+                    df_ev_disp = df_ev[cols_ev].copy()
+                    df_ev_disp.columns = [
+                        {"timestamp_local": "Data/Hora", "symbol": "Ativo", "price": "Preço ($)", "order_action": "Ação", "notes": "Notas"}.get(c, c)
+                        for c in df_ev_disp.columns
+                    ]
+                    st.dataframe(df_ev_disp, use_container_width=True, height=200, hide_index=True)
             else:
-                st.caption("Sem compras/vendas registadas ainda (bot em monitorização).")
+                cols_all = [c for c in ["timestamp_local", "symbol", "price", "signal", "order_action"] if c in df_checks_all.columns]
+                df_all_disp = df_checks_all[cols_all].tail(30).iloc[::-1].copy()
+                df_all_disp.columns = [
+                    {"timestamp_local": "Data/Hora", "symbol": "Ativo", "price": "Preço ($)", "signal": "Sinal", "order_action": "Ação"}.get(c, c)
+                    for c in df_all_disp.columns
+                ]
+                st.dataframe(df_all_disp, use_container_width=True, height=200, hide_index=True)
+        elif st.session_state.alpaca_bot_log:
+            for entry in reversed(st.session_state.alpaca_bot_log[-8:]):
+                st.caption(entry)
+        else:
+            st.caption("Sem registos ainda (bot em monitorização).")
 
 
 def _render_compact_status_bar(get_market_clock, get_account):
@@ -451,75 +490,162 @@ def _render_open_markets_panel(get_market_clock):
 
 
 def _append_market_check_log(row: dict):
-    """Grava cada tentativa de verificação de mercado num CSV persistente para análise de horários."""
-    import csv
-    from pathlib import Path
-    log_path = Path(__file__).resolve().parent / "alpaca_market_checks.csv"
-    fieldnames = [
-        "timestamp_utc", "timestamp_local", "weekday", "hour_utc",
-        "symbol", "market_type", "market_open", "timeframe",
-        "last_candle_utc", "price", "p2", "p3", "p4", "p5", "p6",
-        "signal", "order_action", "notes",
-    ]
-    file_exists = log_path.exists()
-    with open(log_path, "a", newline="", encoding="utf-8") as f:
-        writer = csv.DictWriter(f, fieldnames=fieldnames)
-        if not file_exists:
-            writer.writeheader()
-        writer.writerow({k: row.get(k, "") for k in fieldnames})
+    """Delega para alpaca_bot_runner para gravar sempre em OLIMPO_STATE_DIR."""
+    from alpaca_bot_runner import append_market_check_log
+    append_market_check_log(row)
 
 
-def _render_market_checks_log():
-    """Mostra resumo e download do histórico persistente de verificações e trades simulados (metade direita)."""
-    from alpaca_bot_runner import get_checks_csv_file, get_sim_trades_file
-    sim_path = get_sim_trades_file()
-    if sim_path.exists():
-        try:
-            df_sim = pd.read_csv(sim_path)
-            if not df_sim.empty:
-                total_pnl = float(df_sim["pnl_usd"].sum())
-                wins = int((df_sim["pnl_usd"] > 0).sum())
-                wr = (wins / len(df_sim) * 100.0) if len(df_sim) else 0.0
-                st.markdown("**🧪 Trades Simulados (`alpaca_sim_trades.csv`)**")
-                s1, s2, s3, s4 = st.columns([1, 1, 1, 1.3])
-                s1.metric("Trades", len(df_sim))
-                s2.metric("Win Rate", f"{wr:.0f}%")
-                s3.metric("P&L Total", f"{total_pnl:+.2f}$")
-                with s4:
-                    st.download_button(
-                        "⬇️ Trades CSV",
-                        data=sim_path.read_bytes(),
-                        file_name="alpaca_sim_trades.csv",
-                        mime="text/csv",
-                        use_container_width=True,
-                    )
-                cols_sim = [c for c in ["exit_time_utc", "symbol", "entry_price", "exit_price", "pnl_pct", "pnl_usd", "exit_reason"] if c in df_sim.columns]
-                st.dataframe(df_sim[cols_sim].tail(10).iloc[::-1], use_container_width=True, hide_index=True, height=160)
-        except Exception:
-            pass
-
-    log_path = get_checks_csv_file()
-    st.markdown("**🕒 Movimentos & Verificações (`alpaca_market_checks.csv`)**")
-    if not log_path.exists():
-        st.caption("Ainda sem registos. O histórico aparece aqui após o primeiro ciclo.")
-        return
+def _load_checks_df(checks_csv) -> pd.DataFrame:
+    if not checks_csv.exists():
+        return pd.DataFrame()
     try:
-        df_log = pd.read_csv(log_path)
-        c1, c2, c3 = st.columns([1, 1, 1.3])
-        c1.metric("Verificações", len(df_log))
-        c2.metric("Sinais", int(df_log["signal"].isin(["BUY", "SELL"]).sum()) if "signal" in df_log else 0)
-        with c3:
-            st.download_button(
-                "⬇️ Exportar CSV",
-                data=log_path.read_bytes(),
-                file_name="alpaca_market_checks.csv",
-                mime="text/csv",
-                use_container_width=True,
-            )
-        cols_show = [c for c in ["timestamp_local", "symbol", "price", "signal", "order_action", "notes"] if c in df_log.columns]
-        st.dataframe(df_log[cols_show].tail(20).iloc[::-1], use_container_width=True, hide_index=True, height=310)
-    except Exception as e:
-        st.caption(f"Não foi possível ler o histórico de verificações: {e}")
+        df = pd.read_csv(checks_csv)
+        if not df.empty and "timestamp_utc" in df.columns:
+            df["_ts"] = pd.to_datetime(df["timestamp_utc"], utc=True, errors="coerce")
+        return df
+    except Exception:
+        return pd.DataFrame()
+
+
+def _load_sim_trades_df(sim_csv) -> pd.DataFrame:
+    if not sim_csv.exists():
+        return pd.DataFrame()
+    try:
+        df = pd.read_csv(sim_csv)
+        if not df.empty:
+            if "entry_time_utc" in df.columns:
+                df["_entry_ts"] = pd.to_datetime(df["entry_time_utc"], utc=True, errors="coerce")
+            if "exit_time_utc" in df.columns:
+                df["_exit_ts"] = pd.to_datetime(df["exit_time_utc"], utc=True, errors="coerce")
+        return df
+    except Exception:
+        return pd.DataFrame()
+
+
+def _format_age(seconds: float) -> str:
+    s = max(0, int(seconds))
+    if s < 60:
+        return f"{s}s"
+    if s < 3600:
+        return f"{s // 60}m {s % 60}s"
+    h = s // 3600
+    m = (s % 3600) // 60
+    return f"{h}h {m}m"
+
+
+def _compute_heartbeat(bot_state: dict, df_checks: pd.DataFrame):
+    """Devolve (idade_em_segundos, texto_timestamp_utc) do último ciclo conhecido."""
+    last_dt = None
+    raw_run = bot_state.get("last_run_utc")
+    if raw_run:
+        last_dt = pd.to_datetime(raw_run, utc=True, errors="coerce")
+    if (last_dt is None or pd.isna(last_dt)) and not df_checks.empty and "_ts" in df_checks.columns:
+        valid_ts = df_checks["_ts"].dropna()
+        if not valid_ts.empty:
+            last_dt = valid_ts.iloc[-1]
+    if last_dt is None or pd.isna(last_dt):
+        return None, "—"
+    now_utc = pd.Timestamp.now(tz="UTC")
+    age_sec = (now_utc - last_dt).total_seconds()
+    return age_sec, last_dt.strftime("%d/%m %H:%M:%S")
+
+
+def _format_sim_trades_table(df_sim: pd.DataFrame) -> pd.DataFrame:
+    df_t = df_sim.copy()
+    if "_entry_ts" in df_t.columns and "_exit_ts" in df_t.columns:
+        dur_min = (df_t["_exit_ts"] - df_t["_entry_ts"]).dt.total_seconds() / 60.0
+        df_t["Duração"] = dur_min.map(lambda x: f"{x:.0f}m" if pd.notna(x) else "—")
+    else:
+        df_t["Duração"] = "—"
+    if "_exit_ts" in df_t.columns:
+        df_t["Saída (UTC)"] = df_t["_exit_ts"].dt.strftime("%d/%m %H:%M")
+    else:
+        df_t["Saída (UTC)"] = df_t.get("exit_time_utc", "")
+    df_t["Entrada ($)"] = df_t["entry_price"].map(lambda x: round(float(x), 2))
+    df_t["Saída ($)"] = df_t["exit_price"].map(lambda x: round(float(x), 2))
+    df_t["P&L ($)"] = df_t["pnl_usd"].map(lambda x: f"{float(x):+.2f}$")
+    df_t["P&L (%)"] = df_t["pnl_pct"].map(lambda x: f"{float(x):+.2f}%")
+    df_t["Motivo"] = df_t.get("exit_reason", "")
+    cols = [c for c in ["Saída (UTC)", "Duração", "Entrada ($)", "Saída ($)", "P&L ($)", "P&L (%)", "Motivo"] if c in df_t.columns]
+    return df_t[cols]
+
+
+def _render_health_and_pnl_panel(df_checks: pd.DataFrame, df_sim: pd.DataFrame, bot_state: dict):
+    """Painel direito: Saúde 24h do robô + Curva de Capital / P&L Simulado."""
+    import plotly.graph_objects as go
+
+    st.markdown("**🩺 Saúde 24h & Performance Simulada**")
+
+    # Métricas das últimas 24h a partir de alpaca_market_checks.csv
+    cycles_24h = buys_24h = sells_24h = errs_24h = 0
+    total_checks = len(df_checks)
+    if not df_checks.empty and "_ts" in df_checks.columns:
+        cutoff = pd.Timestamp.now(tz="UTC") - pd.Timedelta(hours=24)
+        df_24 = df_checks[df_checks["_ts"] >= cutoff]
+        cycles_24h = len(df_24)
+        if "order_action" in df_24.columns:
+            buys_24h = int((df_24["order_action"] == "SIM_BUY").sum())
+            sells_24h = int(df_24["order_action"].isin(["SIM_SELL", "SIM_SL"]).sum())
+            errs_24h = int((df_24["order_action"] == "ORDER_ERROR").sum())
+
+    m1, m2, m3, m4 = st.columns(4)
+    m1.metric("Ciclos (24h)", cycles_24h, delta=f"{total_checks} total")
+    m2.metric("Entradas (24h)", buys_24h)
+    m3.metric("Saídas (24h)", sells_24h)
+    m4.metric("Erros (24h)", errs_24h)
+
+    if df_sim.empty:
+        st.info("Ainda sem trades simulados fechados. Assim que ocorrer um ciclo `BUY → SELL/SL`, a curva de P&L aparecerá aqui.")
+        return
+
+    pnl_series = df_sim["pnl_usd"].astype(float)
+    cum_pnl = pnl_series.cumsum()
+    total_pnl = float(pnl_series.sum())
+    wins = int((pnl_series > 0).sum())
+    n_trades = len(df_sim)
+    wr = (wins / n_trades * 100.0) if n_trades else 0.0
+    avg_dur = "—"
+    if "_entry_ts" in df_sim.columns and "_exit_ts" in df_sim.columns:
+        d_m = (df_sim["_exit_ts"] - df_sim["_entry_ts"]).dt.total_seconds() / 60.0
+        if d_m.notna().any():
+            avg_dur = f"{d_m.mean():.0f}m"
+
+    p1, p2, p3, p4 = st.columns(4)
+    p1.metric("Trades SIM", n_trades)
+    p2.metric("Win Rate", f"{wr:.0f}%", delta=f"{wins}W / {n_trades - wins}L")
+    p3.metric("P&L Acumulado", f"{total_pnl:+.2f}$")
+    p4.metric("Duração Média", avg_dur)
+
+    x_vals = list(range(1, n_trades + 1))
+    marker_colors = ["#10b981" if v > 0 else "#ef4444" for v in pnl_series]
+    hover_txt = [
+        f"Trade #{i}<br>P&L: {v:+.2f}$ ({pct:+.2f}%)<br>Acum: {c:+.2f}$"
+        for i, v, pct, c in zip(x_vals, pnl_series, df_sim["pnl_pct"].astype(float), cum_pnl)
+    ]
+
+    fig = go.Figure()
+    fig.add_hline(y=0, line_dash="dot", line_color="#64748b", line_width=1)
+    fig.add_trace(go.Scatter(
+        x=x_vals,
+        y=cum_pnl,
+        mode="lines+markers",
+        name="P&L Acumulado ($)",
+        line=dict(color="#38bdf8", width=2.5),
+        marker=dict(color=marker_colors, size=9, line=dict(color="#0f172a", width=1)),
+        text=hover_txt,
+        hoverinfo="text",
+    ))
+    fig.update_layout(
+        height=230,
+        margin=dict(l=8, r=8, t=12, b=8),
+        xaxis=dict(title="Trade #", dtick=1),
+        yaxis=dict(title="P&L ($)"),
+        template="plotly_dark",
+        paper_bgcolor="#0f172a",
+        plot_bgcolor="#0f172a",
+        showlegend=False,
+    )
+    st.plotly_chart(fig, use_container_width=True)
 
 
 def _run_bot_cycle(place_order, close_position, get_positions):
