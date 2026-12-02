@@ -445,7 +445,7 @@ def _render_live_chart(symbol: str, p2: int, p3: int, p4: int, p5: int, p6: int,
         )
 
     fig.update_layout(
-        height=380,
+        height=310,
         margin=dict(l=8, r=8, t=10, b=10),
         xaxis_rangeslider_visible=False,
         legend=dict(orientation="h", yanchor="bottom", y=1.01, xanchor="left", x=0, font=dict(size=10)),
@@ -588,13 +588,12 @@ def _render_health_and_pnl_panel(df_checks: pd.DataFrame, df_sim: pd.DataFrame, 
             sells_24h = int(df_24["order_action"].isin(["SIM_SELL", "SIM_SL"]).sum())
             errs_24h = int((df_24["order_action"] == "ORDER_ERROR").sum())
 
-    m1, m2, m3, m4 = st.columns(4)
-    m1.metric("Ciclos (24h)", cycles_24h, delta=f"{total_checks} total")
-    m2.metric("Entradas (24h)", buys_24h)
-    m3.metric("Saídas (24h)", sells_24h)
-    m4.metric("Erros (24h)", errs_24h)
-
     if df_sim.empty:
+        m1, m2, m3, m4 = st.columns(4)
+        m1.metric("Ciclos (24h)", cycles_24h, delta=f"{total_checks} total")
+        m2.metric("Entradas (24h)", buys_24h)
+        m3.metric("Saídas (24h)", sells_24h)
+        m4.metric("Erros (24h)", errs_24h)
         st.info("Ainda sem trades simulados fechados. Assim que ocorrer um ciclo `BUY → SELL/SL`, a curva de P&L aparecerá aqui.")
         return
 
@@ -610,11 +609,38 @@ def _render_health_and_pnl_panel(df_checks: pd.DataFrame, df_sim: pd.DataFrame, 
         if d_m.notna().any():
             avg_dur = f"{d_m.mean():.0f}m"
 
-    p1, p2, p3, p4 = st.columns(4)
-    p1.metric("Trades SIM", n_trades)
-    p2.metric("Win Rate", f"{wr:.0f}%", delta=f"{wins}W / {n_trades - wins}L")
-    p3.metric("P&L Acumulado", f"{total_pnl:+.2f}$")
-    p4.metric("Duração Média", avg_dur)
+    pnl_color = "#16a34a" if total_pnl >= 0 else "#dc2626"
+    st.markdown(
+        f"""
+        <div style="display:grid;grid-template-columns:repeat(6,1fr);gap:6px;margin-bottom:8px;">
+            <div style="background:#f8fafc;border:1px solid #e2e8f0;border-radius:8px;padding:6px 8px;">
+                <div style="font-size:0.68rem;color:#64748b;">Ciclos 24h</div>
+                <div style="font-size:0.95rem;font-weight:700;color:#0f172a;">{cycles_24h} <span style="font-size:0.7rem;font-weight:500;color:#64748b;">({total_checks})</span></div>
+            </div>
+            <div style="background:#f8fafc;border:1px solid #e2e8f0;border-radius:8px;padding:6px 8px;">
+                <div style="font-size:0.68rem;color:#64748b;">24h B / S / Err</div>
+                <div style="font-size:0.95rem;font-weight:700;color:#0f172a;">{buys_24h} / {sells_24h} / {errs_24h}</div>
+            </div>
+            <div style="background:#f8fafc;border:1px solid #e2e8f0;border-radius:8px;padding:6px 8px;">
+                <div style="font-size:0.68rem;color:#64748b;">Trades SIM</div>
+                <div style="font-size:0.95rem;font-weight:700;color:#0f172a;">{n_trades}</div>
+            </div>
+            <div style="background:#f8fafc;border:1px solid #e2e8f0;border-radius:8px;padding:6px 8px;">
+                <div style="font-size:0.68rem;color:#64748b;">Win Rate</div>
+                <div style="font-size:0.95rem;font-weight:700;color:#0f172a;">{wr:.0f}% <span style="font-size:0.7rem;font-weight:500;color:#64748b;">({wins}W/{n_trades-wins}L)</span></div>
+            </div>
+            <div style="background:#f8fafc;border:1px solid #e2e8f0;border-radius:8px;padding:6px 8px;">
+                <div style="font-size:0.68rem;color:#64748b;">P&amp;L Acum.</div>
+                <div style="font-size:0.95rem;font-weight:700;color:{pnl_color};">{total_pnl:+.2f}$</div>
+            </div>
+            <div style="background:#f8fafc;border:1px solid #e2e8f0;border-radius:8px;padding:6px 8px;">
+                <div style="font-size:0.68rem;color:#64748b;">Duração Méd.</div>
+                <div style="font-size:0.95rem;font-weight:700;color:#0f172a;">{avg_dur}</div>
+            </div>
+        </div>
+        """,
+        unsafe_allow_html=True,
+    )
 
     x_vals = list(range(1, n_trades + 1))
     marker_colors = ["#10b981" if v > 0 else "#ef4444" for v in pnl_series]
@@ -636,7 +662,7 @@ def _render_health_and_pnl_panel(df_checks: pd.DataFrame, df_sim: pd.DataFrame, 
         hoverinfo="text",
     ))
     fig.update_layout(
-        height=230,
+        height=245,
         margin=dict(l=8, r=8, t=12, b=8),
         xaxis=dict(title="Trade #", dtick=1),
         yaxis=dict(title="P&L ($)"),
@@ -645,7 +671,7 @@ def _render_health_and_pnl_panel(df_checks: pd.DataFrame, df_sim: pd.DataFrame, 
         plot_bgcolor="#0f172a",
         showlegend=False,
     )
-    st.plotly_chart(fig, use_container_width=True)
+    st.plotly_chart(fig, use_container_width=True, key="alpaca_pnl_curve_chart")
 
 
 def _run_bot_cycle(place_order, close_position, get_positions):
