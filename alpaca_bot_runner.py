@@ -28,6 +28,64 @@ def get_sim_trades_file() -> Path:
     return get_state_dir() / "alpaca_sim_trades.csv"
 
 
+def get_sim_profiles_file() -> Path:
+    return get_state_dir() / "alpaca_sim_profiles.json"
+
+
+def load_sim_profiles() -> list[dict]:
+    path = get_sim_profiles_file()
+    try:
+        if path.exists():
+            data = json.loads(path.read_text(encoding="utf-8"))
+            if isinstance(data, list):
+                return data
+    except Exception:
+        pass
+    return []
+
+
+def save_sim_profile(cfg: dict) -> None:
+    """Guarda ou atualiza a ficha técnica de uma simulação em alpaca_sim_profiles.json."""
+    sim_id = cfg.get("sim_id")
+    if not sim_id:
+        return
+    profiles = load_sim_profiles()
+    snapshot = {
+        "sim_id": sim_id,
+        "started_at_utc": cfg.get("started_at_utc", ""),
+        "ended_at_utc": cfg.get("ended_at_utc", ""),
+        "enabled": bool(cfg.get("enabled", False)),
+        "sim_mode": bool(cfg.get("sim_mode", True)),
+        "symbol": cfg.get("symbol", ""),
+        "timeframe": cfg.get("timeframe", "5m"),
+        "strategy": cfg.get("strategy", ""),
+        "capital": float(cfg.get("capital", 0.0) or 0.0),
+        "interval": int(cfg.get("interval", 60) or 60),
+        "p2": int(cfg.get("p2", 5) or 5),
+        "p3": int(cfg.get("p3", 13) or 13),
+        "p4": int(cfg.get("p4", 21) or 21),
+        "p5": int(cfg.get("p5", 55) or 55),
+        "p6": int(cfg.get("p6", 144) or 144),
+        "sl_pct": float(cfg.get("sl_pct", 0.0) or 0.0),
+        "tp_pct": float(cfg.get("tp_pct", 0.0) or 0.0),
+        "ts_pct": float(cfg.get("ts_pct", 0.0) or 0.0),
+        "min_p2_p3_pct": float(cfg.get("min_p2_p3_pct", 0.15) or 0.0),
+        "adx_threshold": float(cfg.get("adx_threshold", 27.0) or 27.0),
+        "cooldown_min": float(cfg.get("cooldown_min", 15.0) or 0.0),
+        "fee_pct": float(cfg.get("fee_pct", 0.1) or 0.0),
+        "slip_pct": float(cfg.get("slip_pct", 0.05) or 0.0),
+        "sim_trades_count": int(cfg.get("sim_trades_count", 0) or 0),
+        "sim_wins": int(cfg.get("sim_wins", 0) or 0),
+        "sim_total_pnl_usd": float(cfg.get("sim_total_pnl_usd", 0.0) or 0.0),
+    }
+    idx = next((i for i, p in enumerate(profiles) if p.get("sim_id") == sim_id), None)
+    if idx is not None:
+        profiles[idx] = snapshot
+    else:
+        profiles.append(snapshot)
+    get_sim_profiles_file().write_text(json.dumps(profiles[-50:], indent=2, ensure_ascii=False), encoding="utf-8")
+
+
 def append_sim_trade_log(row: dict) -> None:
     log_path = get_sim_trades_file()
     fieldnames = [
@@ -43,12 +101,13 @@ def append_sim_trade_log(row: dict) -> None:
 
 
 def _close_sim_position(cfg: dict, sim_pos: dict, current_price: float, now_utc, reason: str) -> tuple[float, float]:
-    """Fecha a posição simulada (descontando taxas de entrada+saída), regista o trade em CSV e atualiza os totais em cfg."""
+    """Fecha a posição simulada (descontando taxas e slippage de entrada+saída), regista o trade em CSV e atualiza os totais em cfg."""
     entry_p = float(sim_pos["entry_price"])
     pos_cap = float(sim_pos["capital"])
     fee_pct = float(cfg.get("fee_pct", 0.1) or 0.0)
+    slip_pct = float(cfg.get("slip_pct", 0.05) or 0.0)
     gross_pct = (current_price - entry_p) / entry_p * 100.0
-    pnl_pct = gross_pct - (2.0 * fee_pct)
+    pnl_pct = gross_pct - (2.0 * (fee_pct + slip_pct))
     pnl_usd = pos_cap * (pnl_pct / 100.0)
     append_sim_trade_log({
         "entry_time_utc": sim_pos.get("entry_time_utc", ""),
@@ -226,17 +285,22 @@ def run_alpaca_paper_cycle(cfg: dict) -> tuple:
     sim_mode = cfg.get("sim_mode", True)
     sl_pct = float(cfg.get("sl_pct", 0.0) or 0.0)
     tp_pct = float(cfg.get("tp_pct", 1.0) or 0.0)
+    ts_pct = float(cfg.get("ts_pct", 0.0) or 0.0)
     fee_pct = float(cfg.get("fee_pct", 0.1) or 0.0)
+    slip_pct = float(cfg.get("slip_pct", 0.05) or 0.0)
     cooldown_min = float(cfg.get("cooldown_min", 15.0) or 0.0)
     order_action = "NONE"
     notes = f"Monitorizado (ultimo sinal: {last_signal or 'nenhum'})"
 
     if sim_mode:
         sim_pos = cfg.get("sim_position")
-        # Verificar Stop Loss e Take Profit em posição simulada aberta
+        # Verificar Stop Loss, Take Profit e Trailing Stop em posição simulada aberta
         if sim_pos:
             entry_p = float(sim_pos["entry_price"])
+            highest_p = max(float(sim_pos.get("highest_price") or entry_p), current_price)
+            sim_pos["highest_price"] = round(highest_p, 6)
             unrealized_pct = (current_price - entry_p) / entry_p * 100.0
+            drop_from_peak_pct = (highest_p - current_price) / highest_p * 100.0 if highest_p > 0 else 0.0
             if sl_pct > 0 and unrealized_pct <= -sl_pct:
                 pnl_usd, pnl_pct = _close_sim_position(cfg, sim_pos, current_price, now_utc, "STOP_LOSS")
                 order_action = "SIM_SL"
@@ -246,6 +310,11 @@ def run_alpaca_paper_cycle(cfg: dict) -> tuple:
                 pnl_usd, pnl_pct = _close_sim_position(cfg, sim_pos, current_price, now_utc, "TAKE_PROFIT")
                 order_action = "SIM_TP"
                 notes = f"[{now_str}] 🎯 [SIM] TAKE PROFIT {symbol} @ ${current_price:.2f} | P&L líq.: {pnl_usd:+.2f}$ ({pnl_pct:+.2f}%)"
+                sim_pos = None
+            elif ts_pct > 0 and unrealized_pct > 0 and drop_from_peak_pct >= ts_pct:
+                pnl_usd, pnl_pct = _close_sim_position(cfg, sim_pos, current_price, now_utc, "TRAILING_STOP")
+                order_action = "SIM_TS"
+                notes = f"[{now_str}] 🛡️ [SIM] TRAILING STOP {symbol} @ ${current_price:.2f} (pico ${highest_p:.2f}) | P&L líq.: {pnl_usd:+.2f}$ ({pnl_pct:+.2f}%)"
                 sim_pos = None
 
         if order_action == "NONE" and signal and signal != last_signal:
@@ -261,6 +330,7 @@ def run_alpaca_paper_cycle(cfg: dict) -> tuple:
                     cfg["sim_position"] = {
                         "symbol": symbol,
                         "entry_price": round(current_price, 6),
+                        "highest_price": round(current_price, 6),
                         "capital": round(capital, 2),
                         "qty": round(capital / current_price, 8) if current_price > 0 else 0.0,
                         "entry_time_utc": now_utc.isoformat(),
@@ -285,7 +355,7 @@ def run_alpaca_paper_cycle(cfg: dict) -> tuple:
         elif order_action == "NONE" and sim_pos:
             entry_p = float(sim_pos["entry_price"])
             pos_cap = float(sim_pos["capital"])
-            pnl_pct = (current_price - entry_p) / entry_p * 100.0 - (2.0 * fee_pct)
+            pnl_pct = (current_price - entry_p) / entry_p * 100.0 - (2.0 * (fee_pct + slip_pct))
             pnl_usd = pos_cap * (pnl_pct / 100.0)
             notes = f"[SIM] Aberta @ ${entry_p:.2f} | P&L líq.: {pnl_usd:+.2f}$ ({pnl_pct:+.2f}%)"
     elif signal and signal != last_signal:
@@ -315,6 +385,7 @@ def run_alpaca_paper_cycle(cfg: dict) -> tuple:
     cfg["last_price"] = round(current_price, 6)
     cfg["last_message"] = notes
     write_bot_state(cfg)
+    save_sim_profile(cfg)
 
     append_market_check_log({
         "timestamp_utc": now_utc.isoformat(),

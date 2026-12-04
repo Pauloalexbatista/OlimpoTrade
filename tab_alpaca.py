@@ -85,9 +85,12 @@ def render():
     p4 = int(st.session_state.get("tg_p4", 21))
     p5 = int(st.session_state.get("tg_p5", 55))
     p6 = int(st.session_state.get("tg_p6", 144))
-    sl_pct = float(st.session_state.get("tg_sl_pct", 1.0))
-    tp_pct = float(st.session_state.get("tg_tp_pct", 1.0) or 1.0)
-    fee_pct = float(st.session_state.get("fee_pct_val", 0.1) or 0.1)
+    sl_pct = float(st.session_state.get("tg_sl_pct", 1.2) or 0.0) if st.session_state.get("tg_sl_pct_active", True) else 0.0
+    tp_pct = float(st.session_state.get("tg_tp_pct", 1.5) or 0.0) if st.session_state.get("tg_tp_pct_active", True) else 0.0
+    ts_pct = float(st.session_state.get("tg_ts_pct", 1.0) or 0.0) if st.session_state.get("tg_ts_pct_active", True) else 0.0
+    min_p2_p3_pct = float(st.session_state.get("tg_min_p2_p3_pct", 0.15) or 0.0)
+    fee_pct = float(st.session_state.get("fee_pct_val", 0.1) or 0.0)
+    slip_pct = float(st.session_state.get("slippage_pct_val", 0.05) or 0.0)
 
     bot_state = read_bot_state()
     is_bot_running = bool(bot_state.get("enabled", False))
@@ -104,35 +107,55 @@ def render():
     with col_b5:
         st.markdown("<div style='height:26px'></div>", unsafe_allow_html=True)
         if st.button("▶️ Iniciar", type="primary", use_container_width=True, disabled=is_bot_running):
-            write_bot_state({
+            from alpaca_bot_runner import save_sim_profile
+            now_utc_iso = pd.Timestamp.now(tz="UTC").isoformat()
+            sim_id = f"SIM-{pd.Timestamp.now(tz='UTC').strftime('%Y%m%d-%H%M%S')}"
+            new_state = {
+                "sim_id": sim_id,
+                "started_at_utc": now_utc_iso,
+                "ended_at_utc": "",
                 "enabled": True,
                 "sim_mode": bool(sim_mode),
                 "symbol": bot_symbol,
+                "timeframe": "5m",
                 "strategy": bot_strategy,
                 "capital": float(bot_capital),
                 "p2": int(p2), "p3": int(p3), "p4": int(p4),
                 "p5": int(p5), "p6": int(p6),
                 "sl_pct": float(sl_pct),
                 "tp_pct": float(tp_pct),
+                "ts_pct": float(ts_pct),
                 "fee_pct": float(fee_pct),
+                "slip_pct": float(slip_pct),
                 "cooldown_min": 15.0,
-                "min_p2_p3_pct": float(st.session_state.get("tg_min_p2_p3_pct", 0.15) or 0.15),
+                "adx_threshold": 27.0,
+                "min_p2_p3_pct": float(min_p2_p3_pct),
                 "interval": int(interval_sec),
                 "last_signal": None,
                 "sim_position": None,
                 "sim_total_pnl_usd": float(bot_state.get("sim_total_pnl_usd", 0.0) or 0.0),
                 "sim_trades_count": int(bot_state.get("sim_trades_count", 0) or 0),
                 "sim_wins": int(bot_state.get("sim_wins", 0) or 0),
-            })
+            }
+            write_bot_state(new_state)
+            save_sim_profile(new_state)
             st.rerun()
     with col_b6:
         st.markdown("<div style='height:26px'></div>", unsafe_allow_html=True)
         if st.button("⏹️ Parar", use_container_width=True, disabled=not is_bot_running):
+            from alpaca_bot_runner import save_sim_profile
             bot_state["enabled"] = False
+            bot_state["ended_at_utc"] = pd.Timestamp.now(tz="UTC").isoformat()
             write_bot_state(bot_state)
+            save_sim_profile(bot_state)
             st.rerun()
 
-    st.caption(f"🧬 Centro de Comando: **P2={p2} · P3={p3} · P4={p4} · P5={p5} · P6={p6} · SL={sl_pct}% · TP={tp_pct}% · Taxa={fee_pct}%/lado**")
+    st.caption(
+        f"🧬 Centro de Comando: **P2={p2} · P3={p3} · P4={p4} · P5={p5} · P6={p6} · "
+        f"SL={sl_pct:.2f}% · TP={tp_pct:.2f}% · TS={ts_pct:.2f}% · P2-P3={min_p2_p3_pct:.2f}% · "
+        f"Taxa={fee_pct:.2f}% · Slip={slip_pct:.2f}%**"
+    )
+    _render_sim_spec_sheet(bot_state)
 
     # Estado persistente do Bot 24h na VPS (mantém-se ligado mesmo com PC desligado!)
     from alpaca_bot_runner import get_checks_csv_file, get_sim_trades_file
@@ -553,6 +576,87 @@ def _compute_heartbeat(bot_state: dict, df_checks: pd.DataFrame):
     now_utc = pd.Timestamp.now(tz="UTC")
     age_sec = (now_utc - last_dt).total_seconds()
     return age_sec, last_dt.strftime("%d/%m %H:%M:%S")
+
+
+def _render_sim_spec_sheet(bot_state: dict):
+    """Renderiza a Ficha Técnica da Simulação com o nome e valor guardado de todas as variáveis."""
+    from alpaca_bot_runner import load_sim_profiles
+
+    profiles = load_sim_profiles()
+    active_sim_id = bot_state.get("sim_id")
+    options = []
+    by_id = {}
+    for p in reversed(profiles):
+        sid = p.get("sim_id")
+        if sid and sid not in by_id:
+            by_id[sid] = p
+            options.append(sid)
+    if active_sim_id and active_sim_id not in by_id and bot_state:
+        by_id[active_sim_id] = bot_state
+        options.insert(0, active_sim_id)
+    if not options and bot_state:
+        fallback_id = "ATUAL (sem ID)"
+        by_id[fallback_id] = bot_state
+        options = [fallback_id]
+
+    if not options:
+        return
+
+    with st.expander("🪪 Ficha da Simulação (Nome e Valor Guardado de Todas as Variáveis)", expanded=False):
+        sel_col, dl_col = st.columns([3.0, 1.0])
+        with sel_col:
+            selected_id = st.selectbox(
+                "Selecionar Simulação",
+                options=options,
+                index=0,
+                format_func=lambda sid: (
+                    f"{sid} — {by_id[sid].get('symbol', '?')} | "
+                    f"{str(by_id[sid].get('started_at_utc', ''))[:16].replace('T', ' ')} | "
+                    f"{by_id[sid].get('sim_trades_count', 0)} trades ({float(by_id[sid].get('sim_total_pnl_usd', 0.0) or 0.0):+.2f}$)"
+                ),
+                key="alpaca_spec_sheet_select",
+            )
+        spec = by_id[selected_id]
+        rows = [
+            ("Identificação", "ID da Simulação", "sim_id", spec.get("sim_id", "—")),
+            ("Identificação", "Início (UTC)", "started_at_utc", spec.get("started_at_utc", "—")),
+            ("Identificação", "Fim (UTC)", "ended_at_utc", spec.get("ended_at_utc") or "Em curso"),
+            ("Identificação", "Modo Simulação Local", "sim_mode", spec.get("sim_mode", True)),
+            ("Mercado", "Ativo", "symbol", spec.get("symbol", "—")),
+            ("Mercado", "Timeframe", "timeframe", spec.get("timeframe", "5m")),
+            ("Mercado", "Ciclo de Verificação (s)", "interval", spec.get("interval", 60)),
+            ("Mercado", "Capital por Trade ($)", "capital", spec.get("capital", 100.0)),
+            ("Estratégia", "Modelo de Decisão", "strategy", spec.get("strategy", "—")),
+            ("Estratégia", "Média Muito Rápida (P2)", "p2", spec.get("p2", 5)),
+            ("Estratégia", "Média Rápida (P3)", "p3", spec.get("p3", 13)),
+            ("Estratégia", "Média Média (P4)", "p4", spec.get("p4", 21)),
+            ("Estratégia", "Média Lenta (P5)", "p5", spec.get("p5", 55)),
+            ("Estratégia", "Média Âncora (P6)", "p6", spec.get("p6", 144)),
+            ("Estratégia", "Limiar ADX Tendência", "adx_threshold", spec.get("adx_threshold", 27.0)),
+            ("Proteção & Filtros", "Stop Loss (%)", "sl_pct", spec.get("sl_pct", 0.0)),
+            ("Proteção & Filtros", "Take Profit (%)", "tp_pct", spec.get("tp_pct", 0.0)),
+            ("Proteção & Filtros", "Trailing Stop (%)", "ts_pct", spec.get("ts_pct", 0.0)),
+            ("Proteção & Filtros", "Anti-Serrilha P2-P3 (%)", "min_p2_p3_pct", spec.get("min_p2_p3_pct", 0.15)),
+            ("Proteção & Filtros", "Cooldown pós-saída (min)", "cooldown_min", spec.get("cooldown_min", 15.0)),
+            ("Custos", "Taxa por Lado (%)", "fee_pct", spec.get("fee_pct", 0.1)),
+            ("Custos", "Slippage por Lado (%)", "slip_pct", spec.get("slip_pct", 0.05)),
+            ("Resultado", "Trades Fechados", "sim_trades_count", spec.get("sim_trades_count", 0)),
+            ("Resultado", "Trades Vencedores", "sim_wins", spec.get("sim_wins", 0)),
+            ("Resultado", "PnL Líquido Acumulado ($)", "sim_total_pnl_usd", round(float(spec.get("sim_total_pnl_usd", 0.0) or 0.0), 4)),
+        ]
+        df_spec = pd.DataFrame(rows, columns=["Categoria", "Nome da Variável", "Chave", "Valor Guardado"])
+        df_spec["Valor Guardado"] = df_spec["Valor Guardado"].astype(str)
+        with dl_col:
+            st.markdown("<div style='height:26px'></div>", unsafe_allow_html=True)
+            st.download_button(
+                "⬇️ Exportar Ficha CSV",
+                data=df_spec.to_csv(index=False).encode("utf-8"),
+                file_name=f"ficha_{selected_id}.csv",
+                mime="text/csv",
+                use_container_width=True,
+                key="dl_sim_spec_sheet_csv",
+            )
+        st.dataframe(df_spec, use_container_width=True, height=340, hide_index=True)
 
 
 def _format_sim_trades_table(df_sim: pd.DataFrame) -> pd.DataFrame:
