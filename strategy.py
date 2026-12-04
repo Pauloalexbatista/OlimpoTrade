@@ -880,7 +880,10 @@ class ChameleonADXStrategy(BaseStrategy):
         df["BB_Mid"] = bb.bollinger_mavg()
         df["BB_High"] = bb.bollinger_hband()
         df["RSI"] = ta.momentum.rsi(df["close"], window=self.rsi_window)
-        df["ADX"] = ta.trend.ADXIndicator(high=df["high"], low=df["low"], close=df["close"], window=14).adx()
+        adx_ind = ta.trend.ADXIndicator(high=df["high"], low=df["low"], close=df["close"], window=14)
+        df["ADX"] = adx_ind.adx()
+        df["DI_POS"] = adx_ind.adx_pos()
+        df["DI_NEG"] = adx_ind.adx_neg()
         df["MACD_H"] = ta.trend.MACD(close=df["close"]).macd_diff()
         df = df.dropna(subset=["SMA_F", "SMA_M", "SMA_S", "SMA_50", "BB_Low", "RSI"])
         if len(df) < 3:
@@ -891,18 +894,25 @@ class ChameleonADXStrategy(BaseStrategy):
         price = float(last["close"])
         prev_price = float(prev["close"])
         adx_val = float(last["ADX"]) if not pd.isna(last["ADX"]) else 20.0
+        di_pos = float(last["DI_POS"]) if not pd.isna(last["DI_POS"]) else 0.0
+        di_neg = float(last["DI_NEG"]) if not pd.isna(last["DI_NEG"]) else 0.0
         rsi_val = float(last["RSI"])
         macd_h = float(last["MACD_H"]) if not pd.isna(last["MACD_H"]) else 0.0
         p2_n, p2_p = float(last["SMA_F"]), float(prev["SMA_F"])
         p3_n, p3_p = float(last["SMA_M"]), float(prev["SMA_M"])
         p4_n = float(last["SMA_S"])
+        sma50_now = float(last["SMA_50"])
+        sma50_prev = float(df["SMA_50"].iloc[max(0, len(df) - 21)])
+        slope50 = ((sma50_now - sma50_prev) / sma50_prev * 100.0) if sma50_prev > 0 else 0.0
 
         if adx_val > self.adx_threshold:
-            # MODO TENDÊNCIA FORTE (ADX > 27)
+            # MODO TENDÊNCIA FORTE (ADX > threshold): exige direção compradora (+DI > -DI) e macro não descendente
             sep_pct = abs(p2_n - p3_n) / p3_n * 100.0 if p3_n > 0 else 0.0
             spread_expanding = (p2_n - p3_n) > (p2_p - p3_p) and p2_n > p2_p
             if (
-                p2_n > p3_n > p4_n
+                di_pos > di_neg
+                and slope50 >= 0.0
+                and p2_n > p3_n > p4_n
                 and price > p2_n
                 and spread_expanding
                 and price > prev_price
@@ -914,7 +924,7 @@ class ChameleonADXStrategy(BaseStrategy):
                     "action": "BUY",
                     "signal": "BUY",
                     "price": price,
-                    "message": f"🦎 Camaleão 2.0 [TENDÊNCIA ADX={adx_val:.1f}]: Alta confirmada (sep={sep_pct:.2f}%).",
+                    "message": f"🦎 Camaleão 2.0 [TENDÊNCIA ADX={adx_val:.1f} +DI={di_pos:.1f}]: Alta confirmada (sep={sep_pct:.2f}%).",
                 }
             if p2_n < p3_n or (price < p3_n and price < prev_price):
                 return {
@@ -923,15 +933,12 @@ class ChameleonADXStrategy(BaseStrategy):
                     "price": price,
                     "message": f"🦎 Camaleão 2.0 [TENDÊNCIA ADX={adx_val:.1f}]: Quebra de tendência (P2/P3).",
                 }
-        elif adx_val <= 25.0:
-            # MODO LATERAL (REVERSÃO À MÉDIA)
+        else:
+            # MODO LATERAL / TRANSIÇÃO (REVERSÃO À MÉDIA)
             bb_low = float(last["BB_Low"])
             bb_mid = float(last["BB_Mid"])
             bb_std_val = (float(last["BB_High"]) - bb_low) / 4.0
             bw_pct = (4.0 * bb_std_val / bb_mid) * 100.0 if bb_mid > 0 else 0.0
-            sma50_now = float(last["SMA_50"])
-            sma50_prev = float(df["SMA_50"].iloc[max(0, len(df) - 21)])
-            slope50 = ((sma50_now - sma50_prev) / sma50_prev * 100.0) if sma50_prev > 0 else 0.0
             rec_low = float(df["close"].iloc[-3:].min())
             rec_rsi_min = float(df["RSI"].iloc[-3:].min())
             if bw_pct >= 2.5 and slope50 >= -0.15 and rec_low <= bb_low and rec_rsi_min <= 35.0 and price > prev_price:

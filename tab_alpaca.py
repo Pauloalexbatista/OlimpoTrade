@@ -86,6 +86,8 @@ def render():
     p5 = int(st.session_state.get("tg_p5", 55))
     p6 = int(st.session_state.get("tg_p6", 144))
     sl_pct = float(st.session_state.get("tg_sl_pct", 1.0))
+    tp_pct = float(st.session_state.get("tg_tp_pct", 1.0) or 1.0)
+    fee_pct = float(st.session_state.get("fee_pct_val", 0.1) or 0.1)
 
     bot_state = read_bot_state()
     is_bot_running = bool(bot_state.get("enabled", False))
@@ -111,6 +113,9 @@ def render():
                 "p2": int(p2), "p3": int(p3), "p4": int(p4),
                 "p5": int(p5), "p6": int(p6),
                 "sl_pct": float(sl_pct),
+                "tp_pct": float(tp_pct),
+                "fee_pct": float(fee_pct),
+                "cooldown_min": 15.0,
                 "min_p2_p3_pct": float(st.session_state.get("tg_min_p2_p3_pct", 0.15) or 0.15),
                 "interval": int(interval_sec),
                 "last_signal": None,
@@ -127,7 +132,7 @@ def render():
             write_bot_state(bot_state)
             st.rerun()
 
-    st.caption(f"🧬 Centro de Comando: **P2={p2} · P3={p3} · P4={p4} · P5={p5} · P6={p6} · SL={sl_pct}%**")
+    st.caption(f"🧬 Centro de Comando: **P2={p2} · P3={p3} · P4={p4} · P5={p5} · P6={p6} · SL={sl_pct}% · TP={tp_pct}% · Taxa={fee_pct}%/lado**")
 
     # Estado persistente do Bot 24h na VPS (mantém-se ligado mesmo com PC desligado!)
     from alpaca_bot_runner import get_checks_csv_file, get_sim_trades_file
@@ -721,75 +726,14 @@ def _run_bot_cycle(place_order, close_position, get_positions):
             })
             return
 
-        # Calcular as 6 médias
-        df["P2"] = df["close"].rolling(p2).mean()
-        df["P3"] = df["close"].rolling(p3).mean()
-        df["P4"] = df["close"].rolling(p4).mean()
-        df["P5"] = df["close"].rolling(p5).mean()
-        df["P6"] = df["close"].rolling(p6).mean()
+        # Calcular as 6 médias e sinal partilhado com alpaca_bot_runner
+        from alpaca_bot_runner import compute_signal_for_df
+        min_p2_p3 = float(st.session_state.get("tg_min_p2_p3_pct", 0.15) or 0.15)
+        signal = compute_signal_for_df(df, strategy, p2, p3, p4, p5, p6, min_p2_p3)
         st.session_state["alpaca_last_df"] = df.tail(120).copy()
         st.session_state["alpaca_last_symbol"] = symbol
         last = df.iloc[-1]
-        prev = df.iloc[-2]
         current_price = float(last["close"])
-        signal = None
-
-        # Lógica de sinal por estratégia
-        if "Camaleão" in strategy:
-            from strategy import StrategyFactory as _SF
-            _df_s = df.copy()
-            if "high" not in _df_s.columns:
-                _df_s["high"] = _df_s["close"]
-            if "low" not in _df_s.columns:
-                _df_s["low"] = _df_s["close"]
-            _cam_strat = _SF.get_strategy({
-                "STRATEGY_TYPE": "CAMALEAO_ADX",
-                "ADX_THRESHOLD": 27.0,
-                "SHORT_WINDOW": p2,
-                "P3_WINDOW": p3,
-                "LONG_WINDOW": p4,
-                "MIN_P2_P3_PCT": float(st.session_state.get("tg_min_p2_p3_pct", 0.15) or 0.15),
-            })
-            _res_cam = _cam_strat.generate_signal(_df_s)
-            if _res_cam.get("action") in ("BUY", "SELL"):
-                signal = _res_cam["action"]
-        elif "Reversão à Média" in strategy or "Bollinger" in strategy:
-            bb_mid = float(df["close"].iloc[-20:].mean())
-            bb_std = float(df["close"].iloc[-20:].std())
-            bb_low = bb_mid - 2.0 * bb_std
-            bb_high = bb_mid + 2.0 * bb_std
-            delta = df["close"].diff()
-            gain = delta.clip(lower=0).rolling(14).mean().iloc[-1]
-            loss = (-delta.clip(upper=0)).rolling(14).mean().iloc[-1]
-            rsi_val = 100.0 - (100.0 / (1.0 + (gain / loss))) if loss and loss > 0 else 50.0
-            if current_price <= bb_low * 1.002 and rsi_val <= 35.0:
-                signal = "BUY"
-            elif current_price >= bb_high or rsi_val >= 65.0 or (current_price >= bb_mid and rsi_val >= 55.0):
-                signal = "SELL"
-        elif "Lagarta" in strategy or "Linha Solitária" in strategy:
-            # P2 cruza P4 (equador)
-            if prev["P2"] <= prev["P4"] and last["P2"] > last["P4"]:
-                signal = "BUY"
-            elif prev["P2"] >= prev["P4"] and last["P2"] < last["P4"]:
-                signal = "SELL"
-        elif "Camadas" in strategy:
-            # P2 cruza P3 com P4 como filtro de tendência
-            if prev["P2"] <= prev["P3"] and last["P2"] > last["P3"] and last["P4"] > last["P5"]:
-                signal = "BUY"
-            elif prev["P2"] >= prev["P3"] and last["P2"] < last["P3"] and last["P4"] < last["P5"]:
-                signal = "SELL"
-        elif "Cérebro" in strategy or "IA" in strategy:
-            # Consenso: P2 > P3 > P4 = BULL, P2 < P3 < P4 = BEAR
-            if last["P2"] > last["P3"] > last["P4"] > last["P5"]:
-                signal = "BUY"
-            elif last["P2"] < last["P3"] < last["P4"] < last["P5"]:
-                signal = "SELL"
-        else:
-            # SMA Cruzamento padrão: P2 cruza P4
-            if prev["P2"] <= prev["P4"] and last["P2"] > last["P4"]:
-                signal = "BUY"
-            elif prev["P2"] >= prev["P4"] and last["P2"] < last["P4"]:
-                signal = "SELL"
 
         last_signal = cfg.get("last_signal")
 

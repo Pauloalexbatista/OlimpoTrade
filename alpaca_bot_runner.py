@@ -43,10 +43,12 @@ def append_sim_trade_log(row: dict) -> None:
 
 
 def _close_sim_position(cfg: dict, sim_pos: dict, current_price: float, now_utc, reason: str) -> tuple[float, float]:
-    """Fecha a posição simulada, regista o trade em CSV e atualiza os totais em cfg."""
+    """Fecha a posição simulada (descontando taxas de entrada+saída), regista o trade em CSV e atualiza os totais em cfg."""
     entry_p = float(sim_pos["entry_price"])
     pos_cap = float(sim_pos["capital"])
-    pnl_pct = (current_price - entry_p) / entry_p * 100.0
+    fee_pct = float(cfg.get("fee_pct", 0.1) or 0.0)
+    gross_pct = (current_price - entry_p) / entry_p * 100.0
+    pnl_pct = gross_pct - (2.0 * fee_pct)
     pnl_usd = pos_cap * (pnl_pct / 100.0)
     append_sim_trade_log({
         "entry_time_utc": sim_pos.get("entry_time_utc", ""),
@@ -65,6 +67,7 @@ def _close_sim_position(cfg: dict, sim_pos: dict, current_price: float, now_utc,
     if pnl_usd > 0:
         cfg["sim_wins"] = int(cfg.get("sim_wins", 0) or 0) + 1
     cfg["sim_position"] = None
+    cfg["last_exit_utc"] = now_utc.isoformat()
     cfg["last_signal"] = "SELL"
     return pnl_usd, pnl_pct
 
@@ -222,24 +225,39 @@ def run_alpaca_paper_cycle(cfg: dict) -> tuple:
     current_price = float(last["close"])
     sim_mode = cfg.get("sim_mode", True)
     sl_pct = float(cfg.get("sl_pct", 0.0) or 0.0)
+    tp_pct = float(cfg.get("tp_pct", 1.0) or 0.0)
+    fee_pct = float(cfg.get("fee_pct", 0.1) or 0.0)
+    cooldown_min = float(cfg.get("cooldown_min", 15.0) or 0.0)
     order_action = "NONE"
     notes = f"Monitorizado (ultimo sinal: {last_signal or 'nenhum'})"
 
     if sim_mode:
         sim_pos = cfg.get("sim_position")
-        # Verificar Stop Loss em posição simulada aberta
-        if sim_pos and sl_pct > 0:
+        # Verificar Stop Loss e Take Profit em posição simulada aberta
+        if sim_pos:
             entry_p = float(sim_pos["entry_price"])
             unrealized_pct = (current_price - entry_p) / entry_p * 100.0
-            if unrealized_pct <= -sl_pct:
+            if sl_pct > 0 and unrealized_pct <= -sl_pct:
                 pnl_usd, pnl_pct = _close_sim_position(cfg, sim_pos, current_price, now_utc, "STOP_LOSS")
                 order_action = "SIM_SL"
-                notes = f"[{now_str}] 🛑 [SIM] STOP LOSS {symbol} @ ${current_price:.2f} | P&L: {pnl_usd:+.2f}$ ({pnl_pct:+.2f}%)"
+                notes = f"[{now_str}] 🛑 [SIM] STOP LOSS {symbol} @ ${current_price:.2f} | P&L líq.: {pnl_usd:+.2f}$ ({pnl_pct:+.2f}%)"
+                sim_pos = None
+            elif tp_pct > 0 and unrealized_pct >= tp_pct:
+                pnl_usd, pnl_pct = _close_sim_position(cfg, sim_pos, current_price, now_utc, "TAKE_PROFIT")
+                order_action = "SIM_TP"
+                notes = f"[{now_str}] 🎯 [SIM] TAKE PROFIT {symbol} @ ${current_price:.2f} | P&L líq.: {pnl_usd:+.2f}$ ({pnl_pct:+.2f}%)"
                 sim_pos = None
 
         if order_action == "NONE" and signal and signal != last_signal:
             if signal == "BUY":
-                if not sim_pos:
+                in_cooldown = False
+                if cooldown_min > 0 and cfg.get("last_exit_utc"):
+                    try:
+                        elapsed_min = (now_utc - pd.Timestamp(cfg["last_exit_utc"])).total_seconds() / 60.0
+                        in_cooldown = elapsed_min < cooldown_min
+                    except Exception:
+                        in_cooldown = False
+                if not sim_pos and not in_cooldown:
                     cfg["sim_position"] = {
                         "symbol": symbol,
                         "entry_price": round(current_price, 6),
@@ -249,14 +267,17 @@ def run_alpaca_paper_cycle(cfg: dict) -> tuple:
                     }
                     order_action = "SIM_BUY"
                     notes = f"[{now_str}] 🟢 [SIM] BUY {symbol} ${capital:.2f} @ ${current_price:.2f}"
+                    cfg["last_signal"] = "BUY"
+                elif in_cooldown:
+                    notes = f"[{now_str}] ⏳ [SIM] BUY em cooldown ({cooldown_min:.0f}m após saída)"
                 else:
                     notes = f"[{now_str}] 🟡 [SIM] BUY ignorado (posição já aberta @ ${float(sim_pos['entry_price']):.2f})"
-                cfg["last_signal"] = "BUY"
+                    cfg["last_signal"] = "BUY"
             else:
                 if sim_pos:
                     pnl_usd, pnl_pct = _close_sim_position(cfg, sim_pos, current_price, now_utc, "SELL")
                     order_action = "SIM_SELL"
-                    notes = f"[{now_str}] 🔴 [SIM] SELL {symbol} @ ${current_price:.2f} | P&L: {pnl_usd:+.2f}$ ({pnl_pct:+.2f}%)"
+                    notes = f"[{now_str}] 🔴 [SIM] SELL {symbol} @ ${current_price:.2f} | P&L líq.: {pnl_usd:+.2f}$ ({pnl_pct:+.2f}%)"
                 else:
                     order_action = "SELL_NO_POS"
                     notes = f"[{now_str}] ⚪ [SIM] Sinal SELL mas sem posição aberta."
@@ -264,9 +285,9 @@ def run_alpaca_paper_cycle(cfg: dict) -> tuple:
         elif order_action == "NONE" and sim_pos:
             entry_p = float(sim_pos["entry_price"])
             pos_cap = float(sim_pos["capital"])
-            pnl_pct = (current_price - entry_p) / entry_p * 100.0
+            pnl_pct = (current_price - entry_p) / entry_p * 100.0 - (2.0 * fee_pct)
             pnl_usd = pos_cap * (pnl_pct / 100.0)
-            notes = f"[SIM] Aberta @ ${entry_p:.2f} | P&L: {pnl_usd:+.2f}$ ({pnl_pct:+.2f}%)"
+            notes = f"[SIM] Aberta @ ${entry_p:.2f} | P&L líq.: {pnl_usd:+.2f}$ ({pnl_pct:+.2f}%)"
     elif signal and signal != last_signal:
         try:
             if signal == "BUY":
