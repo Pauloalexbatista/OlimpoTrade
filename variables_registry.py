@@ -206,23 +206,34 @@ VARIABLES = [
 ]
 
 
+def _get_pref_file() -> str:
+    import os
+    try:
+        from alpaca_bot_runner import get_state_dir
+        return str(get_state_dir() / "user_preferences.json")
+    except Exception:
+        return "user_preferences.json"
+
+
 def load_user_preferences():
     import json
     import os
-    pref_file = "user_preferences.json"
-    if os.path.exists(pref_file):
-        try:
-            with open(pref_file, "r", encoding="utf-8") as f:
-                return json.load(f)
-        except:
-            return {}
+    pref_file = _get_pref_file()
+    for candidate in (pref_file, "user_preferences.json"):
+        if os.path.exists(candidate):
+            try:
+                with open(candidate, "r", encoding="utf-8") as f:
+                    return json.load(f)
+            except Exception:
+                pass
     return {}
 
 
 def save_user_preferences(prefs):
     import json
-    with open("user_preferences.json", "w", encoding="utf-8") as f:
-        json.dump(prefs, f, indent=4)
+    pref_file = _get_pref_file()
+    with open(pref_file, "w", encoding="utf-8") as f:
+        json.dump(prefs, f, indent=4, ensure_ascii=False)
 
 
 def initialize_variables_registry():
@@ -257,31 +268,34 @@ def initialize_variables_registry():
                 st.session_state[var.key] = prefs.get(
                     var.key, var.default_value)
 
-    # Variáveis booleanas manuais adicionais
-    if "paulo_gold_trend_filter_val" not in st.session_state:
-        st.session_state.paulo_gold_trend_filter_val = prefs.get(
-            'paulo_gold_trend_filter_val', False)
-    if "tg_filter_momentum_active" not in st.session_state:
-        st.session_state.tg_filter_momentum_active = prefs.get(
-            'tg_filter_momentum_active', False)
-        
-        st.session_state.tg_filter_macd_active = prefs.get('tg_filter_macd_active', False)
-        
-        for k, v in [('tg_macd_long_entry', 0.1), ('tg_macd_long_exit', 0.1), ('tg_macd_short_entry', -0.1), ('tg_macd_short_exit', -0.1)]:
-            if k not in st.session_state:
-                st.session_state[k] = prefs.get(k, v)
-    if "tg_filter_squeeze_active" not in st.session_state:
-        st.session_state.tg_filter_squeeze_active = prefs.get(
-            'tg_filter_squeeze_active', False)
+    # Variáveis booleanas e extra guardadas nas preferências
+    _extra_defaults = {
+        "paulo_gold_trend_filter_val": False,
+        "tg_filter_momentum_active": False,
+        "tg_filter_macd_active": False,
+        "tg_filter_squeeze_active": False,
+        "tg_only_one_move_per_candle": True,
+        "allow_reentry_val": True,
+        "tg_ts_atr_active": False,
+        "tg_min_p2_p3_pct": 0.15,
+        "tg_sl_cooldown_candles": 0,
+        "tg_lagarta_min_disp": 0.0,
+        "fee_pct_val": 0.1,
+        "tax_pct_val": 28.0,
+        "slippage_pct_val": 0.05,
+        "tg_strategy_type": "Default (Manual)",
+    }
+    for _ek, _edef in _extra_defaults.items():
+        if _ek not in st.session_state:
+            st.session_state[_ek] = prefs.get(_ek, _edef)
+    if "cc_arena_strategy" not in st.session_state and "tg_strategy_type" in st.session_state:
+        st.session_state["cc_arena_strategy"] = st.session_state["tg_strategy_type"]
+    for k, v in [('tg_macd_long_entry', 0.1), ('tg_macd_long_exit', 0.1), ('tg_macd_short_entry', -0.1), ('tg_macd_short_exit', -0.1)]:
+        if k not in st.session_state:
+            st.session_state[k] = prefs.get(k, v)
     if "tg_subchart_type" not in st.session_state:
         st.session_state.tg_subchart_type = prefs.get(
             'tg_subchart_type', 'Heatmap (Vel/Acel)')
-    if "allow_reentry_val" not in st.session_state:
-        st.session_state.allow_reentry_val = prefs.get(
-            'allow_reentry_val', True)
-    if "tg_only_one_move_per_candle" not in st.session_state:
-        st.session_state.tg_only_one_move_per_candle = prefs.get(
-            'tg_only_one_move_per_candle', True)
 
 
 def render_variable_widget(var):
@@ -495,15 +509,16 @@ def render_variables_dashboard(compact=False):
               st.session_state.tg_sl_pct = 1.2
               st.session_state.tg_tp_pct_active = True
               st.session_state.tg_tp_active = True
-              st.session_state.tg_tp_pct = 6.0
+              st.session_state.tg_tp_pct = 1.5
               st.session_state.tg_ts_pct_active = True
-              st.session_state.tg_ts_active = False
-              st.session_state.tg_ts_pct = 0.7
+              st.session_state.tg_ts_active = True
+              st.session_state.tg_ts_pct = 1.0
+              st.session_state.tg_min_p2_p3_pct = 0.15
               st.session_state.tg_filter_macd_active = False
               st.session_state.tg_filter_momentum_active = False
               st.session_state.tg_bot_mode = "Bot Autonomo"
               st.session_state.tg_lagarta_min_disp = 0.0
-              st.toast('🦎 Camaleão ADX ativado: SL=1.2% | TS=0.7% | TP=6.0% | MACD global OFF!')
+              st.toast('🦎 Camaleão ADX ativado: SL=1.2% | TP=1.5% | TS=1.0% | P2-P3=0.15%!')
           elif 'Reversão à Média' in _arena_selected or 'Bollinger' in _arena_selected:
               st.session_state.tg_sl_pct_active = True
               st.session_state.tg_sl_active = True
@@ -969,32 +984,24 @@ def render_variables_dashboard(compact=False):
                 t_key = f"{v.key}_active"
                 if t_key in st.session_state:
                     prefs_to_save[t_key] = st.session_state[t_key]
-            if "paulo_gold_trend_filter_val" in st.session_state:
-                prefs_to_save["paulo_gold_trend_filter_val"] = st.session_state["paulo_gold_trend_filter_val"]
-            if "allow_reentry_val" in st.session_state:
-                prefs_to_save["allow_reentry_val"] = st.session_state["allow_reentry_val"]
-            if "tg_only_one_move_per_candle" in st.session_state:
-                prefs_to_save["tg_only_one_move_per_candle"] = st.session_state["tg_only_one_move_per_candle"]
-            if "tg_filter_momentum_active" in st.session_state:
-                prefs_to_save["tg_filter_momentum_active"] = st.session_state["tg_filter_momentum_active"]
-            if "tg_filter_macd_active" in st.session_state:
-                prefs_to_save["tg_filter_macd_active"] = st.session_state["tg_filter_macd_active"]
-            for k in ['tg_macd_long_entry', 'tg_macd_long_exit', 'tg_macd_short_entry', 'tg_macd_short_exit']:
-                if k in st.session_state:
-                    prefs_to_save[k] = st.session_state[k]
-            if "tg_filter_squeeze_active" in st.session_state:
-                prefs_to_save["tg_filter_squeeze_active"] = st.session_state["tg_filter_squeeze_active"]
-            if "tg_subchart_type" in st.session_state:
-                prefs_to_save["tg_subchart_type"] = st.session_state["tg_subchart_type"]
-            if "tg_min_p2_p3_pct" in st.session_state:
-                prefs_to_save["tg_min_p2_p3_pct"] = st.session_state["tg_min_p2_p3_pct"]
-            if "tg_sl_cooldown_candles" in st.session_state:
-                prefs_to_save["tg_sl_cooldown_candles"] = st.session_state["tg_sl_cooldown_candles"]
+            for _extra_k in (
+                "paulo_gold_trend_filter_val", "allow_reentry_val", "tg_only_one_move_per_candle",
+                "tg_filter_momentum_active", "tg_filter_macd_active", "tg_filter_squeeze_active",
+                "tg_subchart_type", "tg_min_p2_p3_pct", "tg_sl_cooldown_candles",
+                "tg_lagarta_min_disp", "tg_ts_atr_active", "tg_strategy_type",
+                "fee_pct_val", "tax_pct_val", "slippage_pct_val",
+                "tg_macd_long_entry", "tg_macd_long_exit", "tg_macd_short_entry", "tg_macd_short_exit",
+            ):
+                if _extra_k in st.session_state:
+                    prefs_to_save[_extra_k] = st.session_state[_extra_k]
             save_user_preferences(prefs_to_save)
-            st.success("Configurações do painel e Cérebro guardadas com sucesso na memória local!")
+            st.success("Configurações do painel e Cérebro guardadas com sucesso na memória persistente!")
             
         # Botão Repor Padrões (🔁 Repor Padrões)
         if _b2.button("🔁 Repor", width='stretch', key="tg_btn_reset_global"):
+            _pf = _get_pref_file()
+            if os.path.exists(_pf):
+                os.remove(_pf)
             if os.path.exists("user_preferences.json"):
                 os.remove("user_preferences.json")
             for var in VARIABLES:
@@ -1041,8 +1048,51 @@ def render_variables_dashboard(compact=False):
 
 
 
+    _tcol1, _tcol2 = st.columns(2)
+    _show_saved_sheet = _tcol1.toggle("🪪 Mostrar Ficha de Variáveis Guardadas", value=False, key="cc_show_saved_sheet")
+    _show_dict = _tcol2.toggle("📖 Mostrar Dicionário de Variáveis (o que cada uma faz)", value=False, key="cc_show_dictionary")
+
+    if _show_saved_sheet:
+        _saved_prefs = load_user_preferences()
+        _sheet_rows = []
+        for _v in VARIABLES:
+            _val_sess = st.session_state.get(_v.key, _v.default_value)
+            _val_saved = _saved_prefs.get(_v.key, "— (não guardado)")
+            _act_txt = ""
+            if _v.is_toggleable:
+                _act_s = st.session_state.get(f"{_v.key}_active", True)
+                _act_txt = " [ON]" if _act_s else " [OFF]"
+            _sheet_rows.append({
+                "Nome da Variável": f"{_v.name}{_act_txt}",
+                "Chave": _v.key,
+                "Valor Atual (Sessão)": str(_val_sess),
+                "Valor Guardado (Disco)": str(_val_saved),
+            })
+        for _lbl, _k in [
+            ("Modelo de Decisão", "tg_strategy_type"),
+            ("Anti-Serrilha P2-P3 (%)", "tg_min_p2_p3_pct"),
+            ("Pausa SL (velas)", "tg_sl_cooldown_candles"),
+            ("1 Mov/Vela", "tg_only_one_move_per_candle"),
+            ("Filtro Momentum", "tg_filter_momentum_active"),
+            ("Filtro Squeeze", "tg_filter_squeeze_active"),
+            ("Filtro MACD Global", "tg_filter_macd_active"),
+            ("Garrafão (TS Dinâmico ATR)", "tg_ts_atr_active"),
+            ("Taxa (%)", "fee_pct_val"),
+            ("IRS (%)", "tax_pct_val"),
+            ("Slippage (%)", "slippage_pct_val"),
+        ]:
+            _sheet_rows.append({
+                "Nome da Variável": _lbl,
+                "Chave": _k,
+                "Valor Atual (Sessão)": str(st.session_state.get(_k, "—")),
+                "Valor Guardado (Disco)": str(_saved_prefs.get(_k, "— (não guardado)")),
+            })
+        import pandas as _pd_sheet
+        _df_sheet = _pd_sheet.DataFrame(_sheet_rows)
+        st.dataframe(_df_sheet, use_container_width=True, height=320, hide_index=True)
+
     # Segunda Linha: O Dicionário de Conceitos a ocupar toda a largura (100% de ecrã)
-    if not st.toggle("📖 Mostrar Dicionário de Variáveis (o que cada uma faz)", value=False, key="cc_show_dictionary"):
+    if not _show_dict:
         return
     st.markdown("##### 📖 Dicionário de Conceitos & Fórmulas (Consulta)")
     
